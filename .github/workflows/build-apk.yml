@@ -57,16 +57,16 @@ jobs:
       - name: Run Kotlin unit tests & assemble APKs
         run: |
           chmod +x gradlew
-          ./gradlew :core:evidence:test :core:report:test :app:assembleDebug :app:assembleRelease --no-daemon
+          ./gradlew :core:evidence:test :core:report:test :app:assembleRelease :app:assembleDebug --no-daemon
 
-      - name: Upload Debug APK (ready to install)
+      - name: Upload Release APK (ready to install, R8 optimized)
         uses: actions/upload-artifact@v4
         with:
-          name: checker-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-
-      - name: Upload Release APK (unsigned)
-        uses: actions/upload-artifact@v4
-        with:
-          name: checker-release-apk
+          name: meevals-release-apk
           path: app/build/outputs/apk/release/*.apk
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: meevals-debug-apk
+          path: app/build/outputs/apk/debug/*.apk

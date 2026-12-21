@@ -155,7 +155,7 @@ fun CheckerScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Checker",
+                            text = "meevals.cc",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = MonoPalette.White,
@@ -164,7 +164,7 @@ fun CheckerScreen(
                             text = when (state.activeTab) {
                                 AppTab.OVERVIEW -> "Обзор проверки"
                                 AppTab.LOGS -> "Структурированные логи"
-                                AppTab.RULES -> "Пользовательские правила"
+                                AppTab.RULES -> "База сигнатур и правила"
                                 AppTab.HISTORY -> "История проверок"
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -1230,6 +1230,45 @@ private fun detectorRussianComment(detectorId: String): String? = when (detector
 }
 
 @Composable
+private fun CompactSignatureRow(
+    sig: dev.meevals.checker.core.evidence.BuiltinSignature,
+    showCategory: Boolean,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StatusDot(color = StatusColors.forStatus(sig.severity), sizeDp = 7)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = sig.pattern,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    color = MonoPalette.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (showCategory) "${sig.description} · ${sig.category}" else sig.description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MonoPalette.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        HorizontalDivider(color = MonoPalette.Border, thickness = 0.5.dp)
+    }
+}
+
+@Composable
 private fun RulesTab(
     builtinSignatures: List<dev.meevals.checker.core.evidence.BuiltinSignature>,
     rules: List<CustomRule>,
@@ -1240,25 +1279,27 @@ private fun RulesTab(
 ) {
     var showBuiltin by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var expandedCategories by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var name by remember { mutableStateOf("") }
     var pattern by remember { mutableStateOf("") }
     var isRegex by remember { mutableStateOf(false) }
     var isDanger by remember { mutableStateOf(true) }
 
-    val categories = remember(builtinSignatures) {
-        builtinSignatures.map { it.category }.distinct()
+    val groupedBuiltins = remember(builtinSignatures) {
+        builtinSignatures.groupBy { it.category }.entries.toList()
     }
-    val filteredBuiltins = remember(builtinSignatures, searchQuery, selectedCategory) {
-        val q = searchQuery.trim().lowercase()
-        builtinSignatures.filter { sig ->
-            val matchCat = selectedCategory == null || sig.category == selectedCategory
-            val matchQ = q.isEmpty() ||
+    val trimmedQuery = searchQuery.trim()
+    val searchResults = remember(builtinSignatures, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
+            emptyList()
+        } else {
+            val q = trimmedQuery.lowercase()
+            builtinSignatures.filter { sig ->
                 sig.pattern.lowercase().contains(q) ||
-                sig.description.lowercase().contains(q) ||
-                sig.category.lowercase().contains(q)
-            matchCat && matchQ
+                    sig.description.lowercase().contains(q) ||
+                    sig.category.lowercase().contains(q)
+            }
         }
     }
 
@@ -1272,9 +1313,9 @@ private fun RulesTab(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "mode_switcher") {
+        item(key = "mode_switcher", contentType = "switcher") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1297,84 +1338,87 @@ private fun RulesTab(
         }
 
         if (showBuiltin) {
-            item(key = "builtin_search") {
+            item(key = "builtin_search", contentType = "search") {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    label = { Text("Поиск по встроенной базе…") },
+                    label = { Text("Поиск по базе…") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            item(key = "builtin_cats") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = selectedCategory == null,
-                        onClick = { selectedCategory = null },
-                        label = { Text("Все (${builtinSignatures.size})") },
-                        colors = chipColors,
-                    )
-                    categories.forEach { cat ->
-                        val cnt = builtinSignatures.count { it.category == cat }
-                        FilterChip(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                            label = { Text("$cat ($cnt)") },
-                            colors = chipColors,
+            if (trimmedQuery.isNotEmpty()) {
+                if (searchResults.isEmpty()) {
+                    item(key = "no_builtins", contentType = "empty") {
+                        Text(
+                            text = "По запросу ничего не найдено.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MonoPalette.TextMuted,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                         )
                     }
-                }
-            }
-
-            if (filteredBuiltins.isEmpty()) {
-                item(key = "no_builtins") {
-                    Text(
-                        text = "По запросу ничего не найдено.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MonoPalette.TextMuted,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                    )
+                } else {
+                    items(
+                        items = searchResults,
+                        key = { s -> "s_${s.category}_${s.pattern}" },
+                        contentType = { "sig_row" },
+                    ) { sig ->
+                        CompactSignatureRow(sig = sig, showCategory = true)
+                    }
                 }
             } else {
-                itemsIndexed(
-                    filteredBuiltins,
-                    key = { idx, s -> "${idx}_${s.category}_${s.pattern}" },
-                ) { _, sig ->
-                    MonoCard {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                groupedBuiltins.forEach { (category, sigs) ->
+                    val isExpanded = category in expandedCategories
+                    item(key = "cat_$category", contentType = "cat_header") {
+                        MonoCard(
+                            onClick = {
+                                expandedCategories = if (isExpanded) {
+                                    expandedCategories - category
+                                } else {
+                                    expandedCategories + category
+                                }
+                            },
                         ) {
-                            StatusDot(color = StatusColors.forStatus(sig.severity), sizeDp = 8)
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = sig.pattern,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MonoPalette.White,
-                                )
-                                Text(
-                                    text = sig.description,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MonoPalette.TextSecondary,
-                                )
-                                Text(
-                                    text = sig.category,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    color = MonoPalette.TextMuted,
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    val hasDanger = sigs.any { it.severity == FindingStatus.DANGER }
+                                    StatusDot(
+                                        color = if (hasDanger) StatusColors.Danger else StatusColors.Warning,
+                                        sizeDp = 8,
+                                    )
+                                    Text(
+                                        text = "$category (${sigs.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MonoPalette.White,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MonoPalette.TextMuted,
                                 )
                             }
+                        }
+                    }
+
+                    if (isExpanded) {
+                        items(
+                            items = sigs,
+                            key = { s -> "c_${category}_${s.pattern}" },
+                            contentType = { "sig_row" },
+                        ) { sig ->
+                            CompactSignatureRow(sig = sig, showCategory = false)
                         }
                     }
                 }
