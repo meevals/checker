@@ -62,3 +62,11 @@ data class FileLine(
     val lineNumber: Long,
     val text: String,
 )
+
+@Serializable
+data class BuiltinSignature(
+    val category: String,
+    val pattern: String,
+    val description: String,
+    val severity: FindingStatus,
+)

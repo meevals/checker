@@ -3,12 +3,13 @@ use crate::parsers::ParsedBugreport;
 
 use super::{Detector, DetectorResult, EvidenceItem, FindingStatus};
 
-const REMOTE_OR_VIRTUAL_PATTERNS: &[(&str, &str)] = &[
+pub const REMOTE_OR_VIRTUAL_PATTERNS: &[(&str, &str)] = &[
     ("anydesk", "Удалённое управление (AnyDesk)"),
     ("rustdesk", "Удалённое управление (RustDesk)"),
     ("teamviewer", "Удалённое управление (TeamViewer)"),
     ("autoclicker", "Автокликер"),
     ("perfectclick", "Автокликер (PerfectClick)"),
+    ("io.github.sds100.keymapper", "KeyMapper (макросы / переназначение ввода)"),
     ("crosshair", "Оверлейный прицел поверх игры"),
     ("dualspace", "Виртуальное пространство (DualSpace)"),
     ("vmos", "Виртуальная машина (VMOS)"),
@@ -18,6 +19,26 @@ const REMOTE_OR_VIRTUAL_PATTERNS: &[(&str, &str)] = &[
     ("x8sandbox", "Виртуальная песочница (X8 Sandbox)"),
     ("shizuku", "Привилегированный ADB-мост (Shizuku)"),
     ("bin.mt.plus", "MT Manager (модификация APK/smali)"),
+    ("com.gmail.heagoo.apkeditor.pro", "APK Editor Pro (редактор APK)"),
+    ("ru.maximoff.apktool", "APKTool M (декомпиляция APK)"),
+    ("com.apk.editor", "APK Editor"),
+    ("com.termux", "Termux (Linux-терминал)"),
+    ("com.eypcnnapps.quickreboot", "Quick Reboot (утилита root-перезагрузки)"),
+    ("com.grarak.kerneladiutor", "Kernel Adiutor (твикер ядра)"),
+    ("flar2.exkernelmanager", "EX Kernel Manager (менеджер ядра)"),
+    ("com.franco.kernel", "Franco Kernel Manager"),
+    ("com.github.capntrips.kernelflashe", "Kernel Flasher"),
+    ("com.zeetaa.zeetaatweaks", "Zeetaa Tweaks (управление ядром)"),
+    ("io.github.a13e300.tools.stethox", "StethoX (инструмент дебага приложений)"),
+    ("hyde.android.launcher3", "Hyde Launcher (скрытый лаунчер)"),
+    ("me.piebridge.brevent", "Brevent (запуск shell-скриптов)"),
+    ("com.draco.ladb", "LADB (локальный ADB)"),
+    ("in.sunilpaulmathew.ashell", "aShell (ADB через Shizuku)"),
+    ("com.ddm.qute", "Qute (локальный shell/ADB)"),
+    ("com.rezone.gvortex", "GVortex (гейм-бустер с ADB)"),
+    ("io.github.samolego.canta", "Canta (удаление системных APK через Shizuku)"),
+    ("com.netvor.settings.database.editor", "SetEdit (редактор системных настроек)"),
+    ("com.silverlabtm.app.deviceidchanger.free", "Device ID Changer"),
 ];
 
 pub struct InteractionPermissionsDetector;

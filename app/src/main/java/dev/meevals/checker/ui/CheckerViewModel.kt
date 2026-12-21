@@ -56,6 +56,7 @@ data class CheckerUiState(
     val errorMessage: String? = null,
     val selectedFilter: FindingStatus? = null,
     val expandedDetectorIds: Set<String> = emptySet(),
+    val builtinSignatures: List<dev.meevals.checker.core.evidence.BuiltinSignature> = emptyList(),
     val customRules: List<CustomRule> = emptyList(),
     val savedChecks: List<AnalysisReport> = emptyList(),
     val lineViewer: LineViewerState? = null,
@@ -77,8 +78,13 @@ class CheckerViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val rules = CustomRulesStore(appCtx).load()
             val saved = SavedChecksStore(appCtx).loadAll()
+            val builtins = runCatching { BugreportAnalyzerBridge.loadBuiltinSignatures() }.getOrDefault(emptyList())
             _uiState.update {
-                it.copy(customRules = rules, savedChecks = saved)
+                it.copy(
+                    builtinSignatures = builtins,
+                    customRules = rules,
+                    savedChecks = saved,
+                )
             }
         }
     }

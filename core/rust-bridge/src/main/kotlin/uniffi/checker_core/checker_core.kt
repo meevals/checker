@@ -736,6 +736,8 @@ internal open class UniffiVTableCallbackInterfaceProgressCallback(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -755,6 +757,8 @@ internal interface UniffiLib : Library {
     fun uniffi_checker_core_fn_init_callback_vtable_progresscallback(`vtable`: UniffiVTableCallbackInterfaceProgressCallback,
     ): Unit
     fun uniffi_checker_core_fn_func_analyze_bugreport(`filePath`: RustBuffer.ByValue,`customRules`: RustBuffer.ByValue,`callback`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_checker_core_fn_func_get_builtin_signatures(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_checker_core_fn_func_read_file_lines_around(`filePath`: RustBuffer.ByValue,`entryName`: RustBuffer.ByValue,`targetLine`: Long,`radius`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -872,6 +876,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_checker_core_checksum_func_analyze_bugreport(
     ): Short
+    fun uniffi_checker_core_checksum_func_get_builtin_signatures(
+    ): Short
     fun uniffi_checker_core_checksum_func_read_file_lines_around(
     ): Short
     fun uniffi_checker_core_checksum_method_progresscallback_on_progress(
@@ -894,6 +900,9 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_checker_core_checksum_func_analyze_bugreport() != 58680.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_checker_core_checksum_func_get_builtin_signatures() != 11503.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_checker_core_checksum_func_read_file_lines_around() != 49361.toShort()) {
@@ -1132,6 +1141,46 @@ public object FfiConverterTypeFfiAnalysisReport: FfiConverterRustBuffer<FfiAnaly
             FfiConverterSequenceString.write(value.`ingestionWarnings`, buf)
             FfiConverterSequenceTypeFfiDetectorResult.write(value.`detectors`, buf)
             FfiConverterULong.write(value.`durationMs`, buf)
+    }
+}
+
+
+
+data class FfiBuiltinSignature (
+    var `category`: kotlin.String, 
+    var `pattern`: kotlin.String, 
+    var `description`: kotlin.String, 
+    var `severity`: FfiFindingStatus
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiBuiltinSignature: FfiConverterRustBuffer<FfiBuiltinSignature> {
+    override fun read(buf: ByteBuffer): FfiBuiltinSignature {
+        return FfiBuiltinSignature(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeFfiFindingStatus.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiBuiltinSignature) = (
+            FfiConverterString.allocationSize(value.`category`) +
+            FfiConverterString.allocationSize(value.`pattern`) +
+            FfiConverterString.allocationSize(value.`description`) +
+            FfiConverterTypeFfiFindingStatus.allocationSize(value.`severity`)
+    )
+
+    override fun write(value: FfiBuiltinSignature, buf: ByteBuffer) {
+            FfiConverterString.write(value.`category`, buf)
+            FfiConverterString.write(value.`pattern`, buf)
+            FfiConverterString.write(value.`description`, buf)
+            FfiConverterTypeFfiFindingStatus.write(value.`severity`, buf)
     }
 }
 
@@ -1686,6 +1735,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFfiBuiltinSignature: FfiConverterRustBuffer<List<FfiBuiltinSignature>> {
+    override fun read(buf: ByteBuffer): List<FfiBuiltinSignature> {
+        val len = buf.getInt()
+        return List<FfiBuiltinSignature>(len) {
+            FfiConverterTypeFfiBuiltinSignature.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiBuiltinSignature>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiBuiltinSignature.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiBuiltinSignature>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiBuiltinSignature.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFfiCustomRule: FfiConverterRustBuffer<List<FfiCustomRule>> {
     override fun read(buf: ByteBuffer): List<FfiCustomRule> {
         val len = buf.getInt()
@@ -1796,6 +1873,19 @@ public object FfiConverterSequenceTypeFfiFileLine: FfiConverterRustBuffer<List<F
     uniffiRustCallWithError(CheckerException) { _status ->
     UniffiLib.INSTANCE.uniffi_checker_core_fn_func_analyze_bugreport(
         FfiConverterString.lower(`filePath`),FfiConverterSequenceTypeFfiCustomRule.lower(`customRules`),FfiConverterOptionalTypeProgressCallback.lower(`callback`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Returns the complete built-in signature database compiled into the Rust engine
+         * so users can inspect every built-in rule directly inside the app.
+         */ fun `getBuiltinSignatures`(): List<FfiBuiltinSignature> {
+            return FfiConverterSequenceTypeFfiBuiltinSignature.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_checker_core_fn_func_get_builtin_signatures(
+        _status)
 }
     )
     }

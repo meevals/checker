@@ -179,9 +179,9 @@ fun CheckerScreen(
                         IconButton(onClick = { showExportSheet = true }) {
                             Icon(Icons.Default.IosShare, contentDescription = "Экспорт и сохранение")
                         }
-                    }
-                    IconButton(onClick = onPickFile, enabled = !state.isAnalyzing) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = "Открыть файл")
+                        IconButton(onClick = onPickFile) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Открыть другой файл")
+                        }
                     }
                 },
             )
@@ -219,8 +219,8 @@ fun CheckerScreen(
                         onClick = { onSelectTab(AppTab.RULES) },
                         icon = { Icon(Icons.Default.Rule, contentDescription = "Правила") },
                         label = {
-                            val active = state.customRules.count { it.enabled }
-                            Text(if (active > 0) "Правила ($active)" else "Правила", maxLines = 1)
+                            val total = state.builtinSignatures.size + state.customRules.count { it.enabled }
+                            Text(if (total > 0) "База ($total)" else "База", maxLines = 1)
                         },
                         colors = navColors,
                     )
@@ -256,7 +256,7 @@ fun CheckerScreen(
                             onPickFile = onPickFile,
                         )
                         state.report == null -> WelcomeEmptyState(
-                            activeRulesCount = state.customRules.count { it.enabled },
+                            activeRulesCount = state.builtinSignatures.size + state.customRules.count { it.enabled },
                             onPickFile = onPickFile,
                             onOpenRules = { onSelectTab(AppTab.RULES) },
                         )
@@ -278,10 +278,8 @@ fun CheckerScreen(
                             stage = state.progressStage,
                             percent = state.progressPercent,
                         )
-                        state.report == null -> WelcomeEmptyState(
-                            activeRulesCount = state.customRules.count { it.enabled },
-                            onPickFile = onPickFile,
-                            onOpenRules = { onSelectTab(AppTab.RULES) },
+                        state.report == null -> LogsEmptyState(
+                            onGoOverview = { onSelectTab(AppTab.OVERVIEW) },
                         )
                         else -> LogsTab(
                             report = state.report,
@@ -296,6 +294,7 @@ fun CheckerScreen(
                 }
 
                 AppTab.RULES -> RulesTab(
+                    builtinSignatures = state.builtinSignatures,
                     rules = state.customRules,
                     onImportFile = onImportRulesFile,
                     onAddRule = onAddRule,
@@ -449,9 +448,42 @@ private fun WelcomeEmptyState(
                 ) {
                     Icon(Icons.Default.Rule, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Свои правила поиска ($activeRulesCount)")
+                    Text("База и правила ($activeRulesCount)")
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LogsEmptyState(onGoOverview: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "Логи пока пусты",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MonoPalette.White,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Выберите файл на вкладке «Обзор», чтобы увидеть разбор по всем модулям и строкам.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MonoPalette.TextMuted,
+        )
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(
+            onClick = onGoOverview,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, MonoPalette.BorderSubtle),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MonoPalette.White),
+        ) {
+            Text("Перейти в Обзор")
         }
     }
 }
@@ -1075,6 +1107,23 @@ private fun DetectorCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HorizontalDivider(color = MonoPalette.Border)
+                    val ruComment = detectorRussianComment(detector.id)
+                    if (ruComment != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MonoPalette.Black)
+                                .border(1.dp, MonoPalette.Border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "Комментарий: $ruComment",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MonoPalette.TextMuted,
+                            )
+                        }
+                    }
                     if (detector.evidence.isEmpty()) {
                         Text(
                             text = "Событий по этому модулю не зафиксировано.",
@@ -1150,169 +1199,317 @@ private fun DetectorCard(
     }
 }
 
+private fun detectorRussianComment(detectorId: String): String? = when (detectorId) {
+    "bootloader" -> "Проверяет состояние загрузчика (locked/unlocked), Verified Boot (green/orange/red), VBMeta и подпись прошивки."
+    "root_managers" -> "Ищет активные сокеты/демоны (/data/adb, ReZygisk, zygiskd64, ksud, SUSFS, TrickyStore), пакеты рут-менеджеров и модули скрытия, отделяя фейк-рут (avc: denied)."
+    "su_binaries" -> "Ищет бинарники su и прямые пути в /data/adb, /system/bin/su, /sbin/su в логах и процессах."
+    "mounts" -> "Анализирует FS/proc/1/mountinfo и /proc/mounts на подмену системных разделов (overlay/tmpfs/magic mount), отсеивая штатные OEM-маунты."
+    "system_properties" -> "Проверяет системные проперти (ro.debuggable, ro.secure, test-keys, теги сборки и признаки подмены/спуфа)."
+    "injection_overlay" -> "Ищет читы, лоадеры, Frida, GameGuardian, сервисы Accessibility и приложения с правом рисования поверх экрана (SYSTEM_ALERT_WINDOW)."
+    "interaction_permissions" -> "Проверяет захват экрана (PROJECT_MEDIA), активные оверлей-окна, локальные веб-порты (localhost), удалёнку, автокликеры, виртуалки и опасные связки прав у сторонних APK."
+    "custom_rules" -> "Ищет совпадения по твоим собственным правилам и импортированным спискам сигнатур."
+    else -> null
+}
+
 @Composable
 private fun RulesTab(
+    builtinSignatures: List<dev.meevals.checker.core.evidence.BuiltinSignature>,
     rules: List<CustomRule>,
     onImportFile: () -> Unit,
     onAddRule: (String, String, Boolean, FindingStatus) -> Unit,
     onToggleRule: (String) -> Unit,
     onDeleteRule: (String) -> Unit,
 ) {
+    var showBuiltin by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
+
     var name by remember { mutableStateOf("") }
     var pattern by remember { mutableStateOf("") }
     var isRegex by remember { mutableStateOf(false) }
     var isDanger by remember { mutableStateOf(true) }
 
+    val categories = remember(builtinSignatures) {
+        builtinSignatures.map { it.category }.distinct()
+    }
+    val filteredBuiltins = remember(builtinSignatures, searchQuery, selectedCategory) {
+        val q = searchQuery.trim().lowercase()
+        builtinSignatures.filter { sig ->
+            val matchCat = selectedCategory == null || sig.category == selectedCategory
+            val matchQ = q.isEmpty() ||
+                sig.pattern.lowercase().contains(q) ||
+                sig.description.lowercase().contains(q) ||
+                sig.category.lowercase().contains(q)
+            matchCat && matchQ
+        }
+    }
+
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MonoPalette.White,
+        selectedLabelColor = MonoPalette.Black,
+        containerColor = MonoPalette.Card,
+        labelColor = MonoPalette.TextSecondary,
+    )
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "import_card") {
-            MonoCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Импорт базы сигнатур",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MonoPalette.White,
-                    )
-                    Text(
-                        text = "Загрузите .txt (по одному шаблону на строку; поддерживаются префиксы warn:, danger:, regex:) или .json. Правила ищутся по всем файлам и вложенным архивам.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MonoPalette.TextSecondary,
-                    )
-                    Button(
-                        onClick = onImportFile,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MonoPalette.White,
-                            contentColor = MonoPalette.Black,
-                        ),
-                    ) {
-                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Импорт (.txt / .json)", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        item(key = "add_rule_card") {
-            MonoCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Добавить правило вручную",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MonoPalette.White,
-                    )
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Название (необязательно)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = pattern,
-                        onValueChange = { pattern = it },
-                        label = { Text("Строка поиска или Regex") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = isRegex, onCheckedChange = { isRegex = it })
-                            Text("Regex", style = MaterialTheme.typography.bodySmall, color = MonoPalette.TextPrimary)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = isDanger,
-                                onClick = { isDanger = true },
-                                label = { Text("Критично") },
-                            )
-                            FilterChip(
-                                selected = !isDanger,
-                                onClick = { isDanger = false },
-                                label = { Text("Внимание") },
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = {
-                            if (pattern.isNotBlank()) {
-                                onAddRule(
-                                    name,
-                                    pattern,
-                                    isRegex,
-                                    if (isDanger) FindingStatus.DANGER else FindingStatus.WARNING,
-                                )
-                                name = ""
-                                pattern = ""
-                            }
-                        },
-                        enabled = pattern.isNotBlank(),
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MonoPalette.White,
-                            contentColor = MonoPalette.Black,
-                        ),
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Добавить", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        if (rules.isEmpty()) {
-            item(key = "no_rules") {
-                Text(
-                    text = "Пользовательских правил пока нет. Добавьте их выше или импортируйте файл.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MonoPalette.TextMuted,
-                    modifier = Modifier.padding(horizontal = 4.dp),
+        item(key = "mode_switcher") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = showBuiltin,
+                    onClick = { showBuiltin = true },
+                    label = { Text("Встроенная база (${builtinSignatures.size})") },
+                    colors = chipColors,
+                    modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                    selected = !showBuiltin,
+                    onClick = { showBuiltin = false },
+                    label = { Text("Мои правила (${rules.size})") },
+                    colors = chipColors,
+                    modifier = Modifier.weight(1f),
                 )
             }
-        } else {
-            items(rules, key = { it.id }) { rule ->
-                MonoCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        StatusDot(color = StatusColors.forStatus(rule.severity), sizeDp = 8)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = rule.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MonoPalette.White,
-                            )
-                            Text(
-                                text = (if (rule.isRegex) "[regex] " else "") + rule.pattern,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MonoPalette.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Switch(
-                            checked = rule.enabled,
-                            onCheckedChange = { onToggleRule(rule.id) },
+        }
+
+        if (showBuiltin) {
+            item(key = "builtin_search") {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Поиск по встроенной базе…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            item(key = "builtin_cats") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedCategory == null,
+                        onClick = { selectedCategory = null },
+                        label = { Text("Все (${builtinSignatures.size})") },
+                        colors = chipColors,
+                    )
+                    categories.forEach { cat ->
+                        val cnt = builtinSignatures.count { it.category == cat }
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                            label = { Text("$cat ($cnt)") },
+                            colors = chipColors,
                         )
-                        IconButton(onClick = { onDeleteRule(rule.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MonoPalette.TextMuted)
+                    }
+                }
+            }
+
+            if (filteredBuiltins.isEmpty()) {
+                item(key = "no_builtins") {
+                    Text(
+                        text = "По запросу ничего не найдено.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MonoPalette.TextMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    filteredBuiltins,
+                    key = { idx, s -> "${idx}_${s.category}_${s.pattern}" },
+                ) { _, sig ->
+                    MonoCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            StatusDot(color = StatusColors.forStatus(sig.severity), sizeDp = 8)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = sig.pattern,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MonoPalette.White,
+                                )
+                                Text(
+                                    text = sig.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MonoPalette.TextSecondary,
+                                )
+                                Text(
+                                    text = sig.category,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = MonoPalette.TextMuted,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            item(key = "import_card") {
+                MonoCard {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Импорт базы сигнатур",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MonoPalette.White,
+                        )
+                        Text(
+                            text = "Загрузите .txt (по одному шаблону на строку; поддерживаются префиксы warn:, danger:, regex:) или .json. Правила ищутся по всем файлам и вложенным архивам.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MonoPalette.TextSecondary,
+                        )
+                        Button(
+                            onClick = onImportFile,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MonoPalette.White,
+                                contentColor = MonoPalette.Black,
+                            ),
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Импорт (.txt / .json)", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            item(key = "add_rule_card") {
+                MonoCard {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Добавить правило вручную",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MonoPalette.White,
+                        )
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("Название (необязательно)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = pattern,
+                            onValueChange = { pattern = it },
+                            label = { Text("Строка поиска или Regex") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = isRegex, onCheckedChange = { isRegex = it })
+                                Text("Regex", style = MaterialTheme.typography.bodySmall, color = MonoPalette.TextPrimary)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = isDanger,
+                                    onClick = { isDanger = true },
+                                    label = { Text("Критично") },
+                                    colors = chipColors,
+                                )
+                                FilterChip(
+                                    selected = !isDanger,
+                                    onClick = { isDanger = false },
+                                    label = { Text("Внимание") },
+                                    colors = chipColors,
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (pattern.isNotBlank()) {
+                                    onAddRule(
+                                        name,
+                                        pattern,
+                                        isRegex,
+                                        if (isDanger) FindingStatus.DANGER else FindingStatus.WARNING,
+                                    )
+                                    name = ""
+                                    pattern = ""
+                                }
+                            },
+                            enabled = pattern.isNotBlank(),
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MonoPalette.White,
+                                contentColor = MonoPalette.Black,
+                            ),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Добавить", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            if (rules.isEmpty()) {
+                item(key = "no_rules") {
+                    Text(
+                        text = "Пользовательских правил пока нет. Добавьте их выше или импортируйте файл.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MonoPalette.TextMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            } else {
+                items(rules, key = { it.id }) { rule ->
+                    MonoCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            StatusDot(color = StatusColors.forStatus(rule.severity), sizeDp = 8)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rule.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MonoPalette.White,
+                                )
+                                Text(
+                                    text = (if (rule.isRegex) "[regex] " else "") + rule.pattern,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MonoPalette.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Switch(
+                                checked = rule.enabled,
+                                onCheckedChange = { onToggleRule(rule.id) },
+                            )
+                            IconButton(onClick = { onDeleteRule(rule.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MonoPalette.TextMuted)
+                            }
                         }
                     }
                 }

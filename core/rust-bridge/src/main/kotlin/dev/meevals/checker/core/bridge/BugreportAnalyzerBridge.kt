@@ -105,6 +105,18 @@ object BugreportAnalyzerBridge {
         ).map { FileLine(lineNumber = it.lineNumber.toLong(), text = it.text) }
     }
 
+    suspend fun loadBuiltinSignatures(): List<dev.meevals.checker.core.evidence.BuiltinSignature> =
+        withContext(Dispatchers.IO) {
+            uniffi.checker_core.getBuiltinSignatures().map { s ->
+                dev.meevals.checker.core.evidence.BuiltinSignature(
+                    category = s.category,
+                    pattern = s.pattern,
+                    description = s.description,
+                    severity = s.severity.toDomain(),
+                )
+            }
+        }
+
     private fun FfiFindingStatus.toDomain(): FindingStatus = when (this) {
         FfiFindingStatus.CLEAN -> FindingStatus.CLEAN
         FfiFindingStatus.UNSUPPORTED -> FindingStatus.UNSUPPORTED

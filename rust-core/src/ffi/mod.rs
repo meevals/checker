@@ -211,3 +211,108 @@ pub fn read_file_lines_around(
         .map(|(line_number, text)| FfiFileLine { line_number, text })
         .collect())
 }
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiBuiltinSignature {
+    pub category: String,
+    pub pattern: String,
+    pub description: String,
+    pub severity: FfiFindingStatus,
+}
+
+/// Returns the complete built-in signature database compiled into the Rust engine
+/// so users can inspect every built-in rule directly inside the app.
+#[uniffi::export]
+pub fn get_builtin_signatures() -> Vec<FfiBuiltinSignature> {
+    use crate::detectors::interaction_permissions::REMOTE_OR_VIRTUAL_PATTERNS;
+    use crate::detectors::root_managers::KNOWN_ROOT_PACKAGES;
+
+    let mut out = Vec::new();
+
+    // 1. Active runtime & hiding markers
+    let runtime_markers: &[(&str, &str)] = &[
+        ("/data/adb/rezygisk/*", "Активные сокеты и файлы ReZygisk"),
+        ("/data/adb/modules/*", "Установленные модули Magisk / KernelSU / APatch"),
+        ("/data/adb/ksud", "Демон KernelSU (ksud)"),
+        ("libksud.so / libmagisk*.so / libapd.so", "Нативные root-библиотеки (с фильтром фейк-рута avc: denied)"),
+        ("zygiskd64 / zygiskd32 / zn-daemon64", "Активный демон Zygisk / ZygiskNext"),
+        ("org.lsposed.lspd.Main", "Активный процесс LSPosed"),
+        ("ksu_susfs / KernelSU: susfs", "Ядро с патчем скрытия SUSFS"),
+        ("TrickyStore / TEESimulator / PlayIntegrityFix", "Модули спуфа keybox и Play Integrity"),
+        ("BRENE / COPG-VD / Shamiko", "Модули скрытия root и бутлоадера"),
+    ];
+    for (pat, desc) in runtime_markers {
+        out.push(FfiBuiltinSignature {
+            category: "Runtime и демоны".into(),
+            pattern: (*pat).into(),
+            description: (*desc).into(),
+            severity: FfiFindingStatus::Danger,
+        });
+    }
+
+    // 2. Cheats, loaders & instrumentation
+    let cheat_markers: &[(&str, &str)] = &[
+        ("data/data/tv.pluto.android/files", "Скрытый каталог файлов лоадера/чита (Pluto mask)"),
+        ("com.hikitoku.aquantium", "Чит / лоадер (Aquantium)"),
+        ("com.android.empasisloader", "Чит-лоадер (Empasis Loader)"),
+        ("com.wergity.elysiumcrack", "Чит / кряк (Elysium)"),
+        ("com.ildar.pidoras", "Чит-пакет"),
+        ("com.impulse.loader", "Чит-лоадер (Impulse)"),
+        ("com.anarchy.cc", "Чит / лоадер (Anarchy)"),
+        ("com.flux.new", "Чит / мод (Flux)"),
+        ("polarmods.patcher", "PolarMods Patcher"),
+        ("frida-server / frida-gadget / gum-js-loop", "Frida (динамический инжект)"),
+        ("libsubstrate.so / com.saurik.substrate", "Cydia Substrate"),
+        ("com.gameguardian / catch_.me_.if_.you_.can", "GameGuardian (редактор памяти)"),
+        ("com.chelpus.lackypatch / luckypatcher", "Lucky Patcher"),
+    ];
+    for (pat, desc) in cheat_markers {
+        out.push(FfiBuiltinSignature {
+            category: "Читы и лоадеры".into(),
+            pattern: (*pat).into(),
+            description: (*desc).into(),
+            severity: FfiFindingStatus::Danger,
+        });
+    }
+
+    // 3. Root managers & hiding/spoofing modules
+    for (pkg, desc) in KNOWN_ROOT_PACKAGES {
+        let is_danger = pkg.contains("hma")
+            || pkg.contains("hidemyapplist")
+            || pkg.contains("lsposed")
+            || pkg.contains("libxposed")
+            || pkg.contains("ghostlock")
+            || pkg.contains("bootloaderspoof")
+            || pkg.contains("zygisk")
+            || pkg.contains("vbmetafix")
+            || pkg.contains("keybox")
+            || pkg.contains("lunadetector")
+            || pkg.contains("settingsfirewall")
+            || pkg.contains("imeimasker")
+            || pkg.contains("knoxpatch")
+            || pkg.contains("ksuwebui")
+            || pkg.contains("rikka.sui");
+        out.push(FfiBuiltinSignature {
+            category: "Root и модули".into(),
+            pattern: (*pkg).into(),
+            description: (*desc).into(),
+            severity: if is_danger {
+                FfiFindingStatus::Danger
+            } else {
+                FfiFindingStatus::Warning
+            },
+        });
+    }
+
+    // 4. Software, overlays, remote access & ADB tools
+    for (pat, desc) in REMOTE_OR_VIRTUAL_PATTERNS {
+        out.push(FfiBuiltinSignature {
+            category: "Инструменты и оверлеи".into(),
+            pattern: (*pat).into(),
+            description: (*desc).into(),
+            severity: FfiFindingStatus::Warning,
+        });
+    }
+
+    out
+}
