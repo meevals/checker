@@ -79,14 +79,14 @@ static ACTIVE_ROOT_RUNTIME_RE: Lazy<Regex> = Lazy::new(|| {
 
 static CHEAT_INJECT_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(?:^|[^a-zA-Z0-9_.-])(data/data/tv\.pluto\.android/files|frida-server|frida-agent|frida-gadget|gum-js-loop|re\.frida\.server|libfrida-gadget\.so|libgum\.so|libsubstrate\.so|com\.saurik\.substrate|catch_\.me_\.if_\.you_\.can|com\.gameguardian|com\.chelpus\.lackypatch|com\.dimonvideo\.luckypatcher|ru\.gisti\.luckypatcher|com\.hikitoku\.aquantium|com\.android\.empasisloader|com\.wergity\.elysiumcrack|com\.ildar\.pidoras|com\.impulse\.loader|com\.anarchy\.cc|com\.flux\.new|polarmods\.patcher)(?:$|[^a-zA-Z0-9_.-])",
+        r"(?i)(?:^|[^a-zA-Z0-9_.-])(data/data/tv\.pluto\.android/files|frida-server|frida-agent|frida-gadget|gum-js-loop|re\.frida\.server|libfrida-gadget\.so|libgum\.so|catch_\.me_\.if_\.you_\.can|com\.gameguardian|com\.chelpus\.lackypatch|com\.hikitoku\.aquantium|com\.android\.empasisloader|com\.wergity\.elysiumcrack|com\.ildar\.pidoras|com\.impulse\.loader|com\.anarchy\.cc|com\.flux\.new|polarmods\.patcher)(?:$|[^a-zA-Z0-9_.-])",
     )
     .expect("valid cheat/injection regex")
 });
 
 static ROOT_PKG_BOUNDARY_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?:^|[^a-zA-Z0-9_.-])(com\.topjohnwu\.magisk(?:\.debug)?|com\.github\.topjohnwu\.magisk|io\.github\.vvb2060\.magisk|io\.github\.huskydg\.magisk|com\.magisk\.delta|me\.michael\.acid\.mgisk|com\.coffee\.superuser|me\.weishu\.kernelsu|io\.github\.a13e300\.mksu|com\.rifsxd\.ksunext|com\.kernelsu\.(?:next|manager)|me\.kernelu\.extended|com\.twj\.wksu|com\.phh\.superuser|me\.phh\.superuser|me\.bmax\.apatch(?:\.mod)?|com\.sukisu\.ultra(?:\.magica)?|com\.resukisu\.resukisu|io\.github\.a13e300\.ksuwebui|com\.fox2code\.mmm|com\.zygisk\.magisk|com\.jhc\.detach|org\.lsposed(?:\.[a-zA-Z0-9_]+)?|io\.github\.lsposed\.disableflagsecure|com\.tsng\.hidemyapplist|org\.frknkrc44\.hma_oss|com\.ghostlock\.app|es\.chiteroman\.bootloaderspoof[a-z]*|ru\.blays\.bootloaderspoofer|com\.perfmtk(?:\.hook|\.manager)?|top\.canyie\.settingsfirewall|com\.reveny\.vbmetafix\.service|com\.reveny\.lunadetector\.bypass|com\.meowna\.keybox|com\.coderstory\.toolkit|io\.github\.mhmrdd\.libxposed\.ps\.passit|io\.github\.a13e300\.fusefixer|ml\.pyshivam\.imeimasker|io\.mesalabs\.knoxpatch|com\.stericson\.busybox|rikka\.sui|xzr\.hkf)(?:$|[^a-zA-Z0-9_.-])",
+        r"(?:^|[^a-zA-Z0-9_.-])(com\.topjohnwu\.magisk|io\.github\.vvb2060\.magisk|io\.github\.huskydg\.magisk|me\.weishu\.kernelsu|io\.github\.a13e300\.mksu|com\.rifsxd\.ksunext|com\.kernelsu\.next|com\.twj\.wksu|me\.bmax\.apatch(?:\.mod)?|com\.sukisu\.ultra(?:\.magica)?|com\.resukisu\.resukisu|io\.github\.a13e300\.ksuwebui|com\.jhc\.detach|org\.lsposed(?:\.[a-zA-Z0-9_]+)?|io\.github\.lsposed\.disableflagsecure|com\.tsng\.hidemyapplist|org\.frknkrc44\.hma_oss|com\.ghostlock\.app|es\.chiteroman\.bootloaderspoof[a-z]*|ru\.blays\.bootloaderspoofer|top\.canyie\.settingsfirewall|com\.reveny\.vbmetafix\.service|com\.reveny\.lunadetector\.bypass|com\.meowna\.keybox|io\.github\.mhmrdd\.libxposed\.ps\.passit|io\.github\.a13e300\.fusefixer|ml\.pyshivam\.imeimasker|io\.mesalabs\.knoxpatch|rikka\.sui|xzr\.hkf)(?:$|[^a-zA-Z0-9_.-])",
     )
     .expect("valid root pkg regex")
 });
@@ -181,9 +181,7 @@ pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits)
 
     // 4. Known 2026 root manager / hiding / spoofing / temp-root package references
     if line.contains("magisk")
-        || line.contains("mgisk")
         || line.contains("kernelsu")
-        || line.contains("kernelu")
         || line.contains("ksunext")
         || line.contains("ksuwebui")
         || line.contains("wksu")
@@ -191,26 +189,20 @@ pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits)
         || line.contains("apatch")
         || line.contains("sukisu")
         || line.contains("resukisu")
-        || line.contains("superuser")
         || line.contains("lsposed")
         || line.contains("libxposed")
         || line.contains("hidemyapplist")
         || line.contains("hma_oss")
         || line.contains("ghostlock")
         || line.contains("bootloaderspoof")
-        || line.contains("fox2code.mmm")
-        || line.contains("zygisk.magisk")
         || line.contains("jhc.detach")
-        || line.contains("perfmtk")
         || line.contains("settingsfirewall")
         || line.contains("vbmetafix")
         || line.contains("lunadetector")
         || line.contains("meowna.keybox")
-        || line.contains("coderstory.toolkit")
         || line.contains("fusefixer")
         || line.contains("imeimasker")
         || line.contains("knoxpatch")
-        || line.contains("busybox")
         || line.contains("rikka.sui")
         || line.contains("xzr.hkf")
     {
@@ -233,10 +225,8 @@ pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits)
         || line.contains("Frida")
         || line.contains("gum-js-loop")
         || line.contains("libgum")
-        || line.contains("substrate")
         || line.contains("gameguardian")
         || line.contains("GameGuardian")
-        || line.contains("luckypatch")
         || line.contains("lackypatch")
         || line.contains("catch_.me_.if_.you_.can")
         || line.contains("aquantium")

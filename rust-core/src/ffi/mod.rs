@@ -262,9 +262,8 @@ pub fn get_builtin_signatures() -> Vec<FfiBuiltinSignature> {
         ("com.flux.new", "Чит / мод (Flux)"),
         ("polarmods.patcher", "PolarMods Patcher"),
         ("frida-server / frida-gadget / gum-js-loop", "Frida (динамический инжект)"),
-        ("libsubstrate.so / com.saurik.substrate", "Cydia Substrate"),
         ("com.gameguardian / catch_.me_.if_.you_.can", "GameGuardian (редактор памяти)"),
-        ("com.chelpus.lackypatch / luckypatcher", "Lucky Patcher"),
+        ("com.chelpus.lackypatch", "Lucky Patcher"),
     ];
     for (pat, desc) in cheat_markers {
         out.push(FfiBuiltinSignature {
