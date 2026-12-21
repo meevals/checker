@@ -258,6 +258,8 @@ impl VendorProfile {
             "com.android.",
             "android",
             "com.google.android.",
+            "com.google.ambient.",
+            "com.google.mainline.",
             "com.qualcomm.",
             "com.qti.",
             "com.mediatek.",

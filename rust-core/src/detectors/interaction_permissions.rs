@@ -4,7 +4,6 @@ use crate::parsers::ParsedBugreport;
 use super::{Detector, DetectorResult, EvidenceItem, FindingStatus};
 
 pub const REMOTE_OR_VIRTUAL_PATTERNS: &[(&str, &str)] = &[
-    ("anydesk", "Удалённое управление (AnyDesk)"),
     ("rustdesk", "Удалённое управление (RustDesk)"),
     ("teamviewer", "Удалённое управление (TeamViewer)"),
     ("autoclicker", "Автокликер"),
@@ -31,8 +30,10 @@ pub const REMOTE_OR_VIRTUAL_PATTERNS: &[(&str, &str)] = &[
     ("in.sunilpaulmathew.ashell", "aShell (ADB через Shizuku)"),
     ("com.ddm.qute", "Qute (локальный shell/ADB)"),
     ("com.rezone.gvortex", "GVortex (гейм-бустер с ADB)"),
+    ("com.pipidistrtop.hzunlocker", "HzUnlocker (анлокер FPS / герцовки)"),
     ("io.github.samolego.canta", "Canta (удаление системных APK через Shizuku)"),
     ("com.netvor.settings.database.editor", "SetEdit (редактор системных настроек)"),
+    ("io.github.muntashirakon.setedit", "SetEdit OSS (редактор системных настроек)"),
 ];
 
 pub struct InteractionPermissionsDetector;

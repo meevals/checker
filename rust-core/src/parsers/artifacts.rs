@@ -98,7 +98,7 @@ pub fn truncate_snippet(s: &str, max_chars: usize) -> String {
 
 static ROOT_NATIVE_LIB_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(?:^|[^a-zA-Z0-9_.-])(libmagisk(?:boot|init|policy)?\.so|libkpatch\.so|libkptools\.so|libksud\.so|libapd\.so|libbusybox\.so|libriru\.so)(?:$|[^a-zA-Z0-9_.-])",
+        r"(?i)(?:^|[^a-zA-Z0-9_.-])(libmagisk(?:boot|init|policy)?\.so|libkpatch\.so|libkptools\.so|libksud\.so|libapd\.so|libbusybox\.so|libriru\.so|libzn_loader\.so|libzygisk\.so)(?:$|[^a-zA-Z0-9_.-])",
     )
     .expect("valid root native lib regex")
 });
@@ -112,7 +112,7 @@ static SU_PATH_RE: Lazy<Regex> = Lazy::new(|| {
 
 static ACTIVE_ROOT_RUNTIME_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(/data/adb/rezygisk/[a-zA-Z0-9_.-]+|/data/adb/ksud\b|/data/adb/modules/[a-zA-Z0-9_./-]+|ksu_susfs|susfs4ksu|KernelSU:\s*susfs|zygiskd(?:64|32)|zn-daemon(?:64)?|neozygisk|zygisksu|zygisk_assistant|org\.lsposed\.lspd\.Main|brene|copg-vd|trickystore|tricky_addon|teesimulator|playintegrityfix|autopif|integrity_box|yurikey|nohello|mountify|meta_overlayfs|bindhosts|shamiko|rikka\.sui|kpatch\b)",
+        r"(?i)(/data/adb/rezygisk/[a-zA-Z0-9_.-]+|/data/adb/zygisksu/[a-zA-Z0-9_.-]+|/data/adb/ksud\b|/data/adb/modules/[a-zA-Z0-9_./-]+|\.zn_cleanup\.sh|machikado\.arm(?:64)?|unshare_lock_file|ksu_susfs|susfs4ksu|KernelSU:\s*susfs|zygiskd(?:64|32)?\b|zn-daemon(?:64)?|neozygisk|zygisksu|zygisk_assistant|org\.lsposed\.lspd\.Main|brene|copg-vd|trickystore|tricky_addon|teesimulator|playintegrityfix|autopif|integrity_box|yurikey|nohello|mountify|meta_overlayfs|bindhosts|shamiko|rikka\.sui|kpatch\b)",
     )
     .expect("valid active root runtime regex")
 });
@@ -126,7 +126,7 @@ static CHEAT_INJECT_RE: Lazy<Regex> = Lazy::new(|| {
 
 static ROOT_PKG_BOUNDARY_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?:^|[^a-zA-Z0-9_.-])(com\.topjohnwu\.magisk|io\.github\.vvb2060\.magisk|io\.github\.huskydg\.magisk|me\.weishu\.kernelsu|io\.github\.a13e300\.mksu|com\.rifsxd\.ksunext|com\.kernelsu\.next|com\.twj\.wksu|me\.bmax\.apatch(?:\.mod)?|com\.sukisu\.ultra(?:\.magica)?|com\.resukisu\.resukisu|io\.github\.a13e300\.ksuwebui|com\.dergoogler\.mmrl|com\.jhc\.detach|org\.lsposed(?:\.[a-zA-Z0-9_]+)?|io\.github\.lsposed\.disableflagsecure|com\.tsng\.hidemyapplist|org\.frknkrc44\.hma_oss|com\.ghostlock\.app|es\.chiteroman\.bootloaderspoof[a-z]*|ru\.blays\.bootloaderspoofer|top\.canyie\.settingsfirewall|com\.reveny\.vbmetafix\.service|com\.reveny\.lunadetector\.bypass|com\.meowna\.keybox|io\.github\.mhmrdd\.libxposed\.ps\.passit|io\.github\.a13e300\.fusefixer|ml\.pyshivam\.imeimasker|io\.mesalabs\.knoxpatch|rikka\.sui|xzr\.hkf)(?:$|[^a-zA-Z0-9_.-])",
+        r"(?:^|[^a-zA-Z0-9_.-])(com\.topjohnwu\.magisk|io\.github\.vvb2060\.magisk|io\.github\.huskydg\.magisk|me\.weishu\.kernelsu|io\.github\.a13e300\.mksu|com\.rifsxd\.ksunext|com\.kernelsu\.next|com\.twj\.wksu|me\.bmax\.apatch(?:\.mod)?|com\.sukisu\.ultra(?:\.magica)?|com\.resukisu\.resukisu|io\.github\.a13e300\.ksuwebui|com\.dergoogler\.mmrl|com\.shark\.kty|com\.jhc\.detach|org\.lsposed(?:\.[a-zA-Z0-9_]+)?|io\.github\.lsposed\.disableflagsecure|com\.tsng\.hidemyapplist|org\.frknkrc44\.hma_oss|com\.ghostlock\.app|es\.chiteroman\.bootloaderspoof[a-z]*|ru\.blays\.bootloaderspoofer|top\.canyie\.settingsfirewall|com\.reveny\.vbmetafix\.service|com\.reveny\.lunadetector\.bypass|com\.meowna\.keybox|io\.github\.mhmrdd\.libxposed\.ps\.passit|io\.github\.a13e300\.fusefixer|ml\.pyshivam\.imeimasker|io\.mesalabs\.knoxpatch|rikka\.sui|xzr\.hkf)(?:$|[^a-zA-Z0-9_.-])",
     )
     .expect("valid root pkg regex")
 });
@@ -167,7 +167,7 @@ pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits)
         return;
     }
 
-    // 1. Active root runtime markers (ReZygisk, NeoZygisk, ZygiskNext, NoHello, Mountify, SUSFS, TrickyStore, IntegrityBox, LSPosed)
+    // 1. Active root runtime markers (ReZygisk, NeoZygisk, ZygiskNext v1.5.3, NoHello, Mountify, SUSFS, TrickyStore, IntegrityBox, LSPosed)
     if line.contains("/data/adb/")
         || line.contains("rezygisk")
         || line.contains("neozygisk")
@@ -176,6 +176,9 @@ pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits)
         || line.contains("zygisksu")
         || line.contains("zygisk_assistant")
         || line.contains("zn-daemon")
+        || line.contains(".zn_cleanup.sh")
+        || line.contains("machikado.")
+        || line.contains("unshare_lock_file")
         || line.contains("lspd.Main")
         || line.contains("trickystore")
         || line.contains("TrickyStore")
@@ -236,6 +239,8 @@ pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits)
         || line.contains("kernelsu")
         || line.contains("ksunext")
         || line.contains("ksuwebui")
+        || line.contains("mmrl")
+        || line.contains("shark.kty")
         || line.contains("wksu")
         || line.contains("mksu")
         || line.contains("apatch")

@@ -20,6 +20,7 @@ pub const KNOWN_ROOT_PACKAGES: &[(&str, &str)] = &[
     ("me.bmax.apatch.mod", "APatch Mod"),
     ("io.github.a13e300.ksuwebui", "KSU WebUI Standalone"),
     ("com.dergoogler.mmrl", "MMRL (Менеджер root-модулей Magisk/KSU/APatch)"),
+    ("com.shark.kty", "Shark Temp-Root (эксплойт временного root без разблокировки BL)"),
     ("com.ghostlock.app", "GhostLock (Temp-Root / Locked-BL exploit)"),
     // Modern hiding, spoofing & Xposed modules
     ("com.jhc.detach", "Zygisk Detach"),
