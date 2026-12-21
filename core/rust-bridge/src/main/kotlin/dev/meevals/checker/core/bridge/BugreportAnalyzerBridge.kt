@@ -82,6 +82,7 @@ object BugreportAnalyzerBridge {
                             rationale = e.rationale,
                             sourceFile = e.sourceFile,
                             lineNumber = e.lineNumber?.toLong(),
+                            timestamp = e.timestamp,
                         )
                     },
                     visibilityLimitations = d.visibilityLimitations,

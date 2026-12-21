@@ -21,12 +21,15 @@ pub struct CustomRuleHit {
     pub snippet: String,
     pub file: String,
     pub line: u64,
+    pub timestamp: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct PackageMeta {
     pub is_data_app: bool,
     pub installer: String,
+    pub first_install_time: Option<String>,
+    pub last_update_time: Option<String>,
     pub dangerous_perms: BTreeSet<String>,
     pub location: SourceLocation,
 }
@@ -37,6 +40,9 @@ pub struct ParsedBugreport {
     pub property_locations: HashMap<String, SourceLocation>,
     pub cmdline_params: HashMap<String, String>,
     pub kernel_version: Option<String>,
+    pub kernel_version_full: Option<String>,
+    pub kernel_version_loc: Option<SourceLocation>,
+    pub dump_timestamp: Option<String>,
     pub installed_packages: BTreeSet<String>,
     pub package_locations: HashMap<String, SourceLocation>,
     pub package_meta: BTreeMap<String, PackageMeta>,
@@ -106,6 +112,7 @@ impl ParsedBugreport {
                     snippet: artifacts::truncate_snippet(line, 180),
                     file: file.to_string(),
                     line: line_num,
+                    timestamp: artifacts::extract_timestamp(line),
                 });
             }
         }
@@ -134,12 +141,27 @@ impl ParsedBugreport {
         self.total_lines += 1;
         self.scan_custom_rules(file, line_num, line, compiled_rules);
 
-        // Opportunistically capture kernel version from header or kernel log if FS/proc/version absent
-        if self.kernel_version.is_none() && line.contains("Linux version ") {
+        // Capture dump capture timestamp from "== dumpstate: YYYY-MM-DD HH:MM:SS"
+        if self.dump_timestamp.is_none() && line.contains("== dumpstate:") {
+            if let Some(ts) = artifacts::extract_timestamp(line) {
+                self.dump_timestamp = Some(ts);
+            }
+        }
+
+        // Capture full kernel version from header or kernel log
+        if self.kernel_version_full.is_none() && line.contains("Linux version ") {
             if let Some(idx) = line.find("Linux version ") {
-                let ver = line[idx + 14..].split(" (").next().unwrap_or("").trim();
-                if !ver.is_empty() {
-                    self.kernel_version = Some(ver.to_string());
+                let full = line[idx..].trim();
+                let short = line[idx + 14..].split(" (").next().unwrap_or("").trim();
+                if !short.is_empty() {
+                    if self.kernel_version.is_none() {
+                        self.kernel_version = Some(short.to_string());
+                    }
+                    self.kernel_version_full = Some(artifacts::truncate_snippet(full, 200));
+                    self.kernel_version_loc = Some(SourceLocation {
+                        file: file.to_string(),
+                        line: line_num,
+                    });
                 }
             }
         }
@@ -174,6 +196,8 @@ impl ParsedBugreport {
                     self.package_meta.entry(pkg.clone()).or_insert(PackageMeta {
                         is_data_app: false,
                         installer: String::new(),
+                        first_install_time: None,
+                        last_update_time: None,
                         dangerous_perms: BTreeSet::new(),
                         location: loc,
                     });
@@ -184,6 +208,16 @@ impl ParsedBugreport {
                             meta.is_data_app = true;
                         } else if let Some(idx) = line.find("installerPackageName=") {
                             meta.installer = line[idx + 21..].split_whitespace().next().unwrap_or("").to_string();
+                        } else if let Some(idx) = line.find("firstInstallTime=") {
+                            let val = line[idx + 17..].trim();
+                            if !val.is_empty() && meta.first_install_time.is_none() {
+                                meta.first_install_time = Some(val.to_string());
+                            }
+                        } else if let Some(idx) = line.find("lastUpdateTime=") {
+                            let val = line[idx + 15..].trim();
+                            if !val.is_empty() {
+                                meta.last_update_time = Some(val.to_string());
+                            }
                         } else if line.contains("android.permission.") {
                             for &perm in TRACKED_DANGEROUS_PERMS {
                                 if line.contains(perm) && !line.contains("granted=false") {

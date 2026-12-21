@@ -37,6 +37,7 @@ object ReportExporter {
         val status: FindingStatus,
         val title: String,
         val location: String,
+        val timestamp: String,
         val line: String,
         val reason: String,
     )
@@ -64,8 +65,12 @@ object ReportExporter {
         } else {
             findings.mapIndexed { idx, f ->
                 val badgeColor = statusDotColor(f.status)
-                val locHtml = if (f.location.isNotBlank()) {
-                    """<span class="loc">${esc(f.location)}</span>"""
+                val metaParts = listOfNotNull(
+                    f.timestamp.takeIf { it.isNotBlank() },
+                    f.location.takeIf { it.isNotBlank() },
+                )
+                val metaHtml = if (metaParts.isNotEmpty()) {
+                    """<span class="loc">${esc(metaParts.joinToString(" · "))}</span>"""
                 } else {
                     ""
                 }
@@ -76,7 +81,7 @@ object ReportExporter {
                       <span class="dot-sm" style="background:$badgeColor"></span>
                       <span>${idx + 1}. ${esc(f.title)}</span>
                     </div>
-                    $locHtml
+                    $metaHtml
                   </div>
                   <div class="code-line">${esc(f.line)}</div>
                   <div class="reason">${esc(f.reason)}</div>
@@ -216,6 +221,9 @@ object ReportExporter {
                 appendLine()
                 val locSuffix = if (f.location.isNotBlank()) "  (${f.location})" else ""
                 appendLine("${idx + 1}. ${f.title}$locSuffix")
+                if (f.timestamp.isNotBlank()) {
+                    appendLine("   Дата:    ${f.timestamp}")
+                }
                 appendLine("   Строка:  ${f.line}")
                 appendLine("   Причина: ${f.reason}")
             }
@@ -235,6 +243,7 @@ object ReportExporter {
                         status = d.status,
                         title = d.title,
                         location = "",
+                        timestamp = "",
                         line = d.summary,
                         reason = d.summary,
                     ),
@@ -252,6 +261,7 @@ object ReportExporter {
                             status = d.status,
                             title = e.label,
                             location = loc,
+                            timestamp = e.timestamp.orEmpty(),
                             line = e.observed,
                             reason = e.rationale,
                         ),

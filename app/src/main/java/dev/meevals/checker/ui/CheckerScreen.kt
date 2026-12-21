@@ -937,6 +937,15 @@ private fun FindingCard(
                 )
             }
 
+            if (!item.timestamp.isNullOrBlank()) {
+                Text(
+                    text = item.timestamp!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MonoPalette.TextMuted,
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1147,6 +1156,14 @@ private fun DetectorCard(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MonoPalette.White,
                                 )
+                                if (!item.timestamp.isNullOrBlank()) {
+                                    Text(
+                                        text = item.timestamp!!,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MonoPalette.TextMuted,
+                                    )
+                                }
                                 Text(
                                     text = item.observed,
                                     style = MaterialTheme.typography.bodySmall,
@@ -1201,7 +1218,8 @@ private fun DetectorCard(
 
 private fun detectorRussianComment(detectorId: String): String? = when (detectorId) {
     "bootloader" -> "Проверяет состояние загрузчика (locked/unlocked), Verified Boot (green/orange/red), VBMeta и подпись прошивки."
-    "root_managers" -> "Ищет активные сокеты/демоны (/data/adb, ReZygisk, zygiskd64, ksud, SUSFS, TrickyStore), пакеты рут-менеджеров и модули скрытия, отделяя фейк-рут (avc: denied)."
+    "kernel_integrity" -> "Проверяет аномалии ядра: кастомные/патченые теги (-Wild, SukiSU, KSU, SUSFS, -dirty), нестоковый хост сборки (GitHub Actions runner@fv-az и др.) и ослабление SELinux в cmdline."
+    "root_managers" -> "Ищет активные сокеты/демоны (/data/adb, ReZygisk, NeoZygisk, NoHello, Mountify, zygiskd64, ksud, SUSFS, TrickyStore), пакеты рут-менеджеров и модули скрытия, отделяя фейк-рут (avc: denied)."
     "su_binaries" -> "Ищет бинарники su и прямые пути в /data/adb, /system/bin/su, /sbin/su в логах и процессах."
     "mounts" -> "Анализирует FS/proc/1/mountinfo и /proc/mounts на подмену системных разделов (overlay/tmpfs/magic mount), отсеивая штатные OEM-маунты."
     "system_properties" -> "Проверяет системные проперти (ro.debuggable, ro.secure, test-keys, теги сборки и признаки подмены/спуфа)."

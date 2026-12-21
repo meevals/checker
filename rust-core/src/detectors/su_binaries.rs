@@ -45,7 +45,8 @@ impl Detector for SuBinariesDetector {
                         m.snippet.clone(),
                         "Reference to su binary or /data/adb root directory found in input text.",
                     )
-                    .with_file_line(&m.file, m.line),
+                    .with_file_line(&m.file, m.line)
+                    .with_timestamp(m.timestamp.as_deref()),
                 );
             }
         }

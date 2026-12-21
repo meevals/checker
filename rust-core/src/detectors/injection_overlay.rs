@@ -32,7 +32,8 @@ impl Detector for InjectionOverlayDetector {
                         m.snippet.clone(),
                         "Known dynamic instrumentation, memory editor, or patching framework signature detected.",
                     )
-                    .with_file_line(&m.file, m.line),
+                    .with_file_line(&m.file, m.line)
+                    .with_timestamp(m.timestamp.as_deref()),
                 );
             }
         }

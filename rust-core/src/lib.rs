@@ -119,6 +119,11 @@ where
                     .unwrap_or(clean)
                     .trim();
                 parsed.kernel_version = Some(short.to_string());
+                parsed.kernel_version_full = Some(parsers::artifacts::truncate_snippet(clean, 200));
+                parsed.kernel_version_loc = Some(detectors::SourceLocation {
+                    file: "FS/proc/version".to_string(),
+                    line: 1,
+                });
             }
         }
     }
@@ -181,7 +186,8 @@ where
                         hit.snippet.clone(),
                         format!("Matched custom pattern '{}'", hit.pattern),
                     )
-                    .with_file_line(&hit.file, hit.line),
+                    .with_file_line(&hit.file, hit.line)
+                    .with_timestamp(hit.timestamp.as_deref()),
                 );
             }
         }
@@ -210,6 +216,18 @@ where
                         .into(),
             },
         );
+    }
+
+    // 6. Fill fallback dump capture date on snapshot/static findings that don't have a per-line timestamp
+    if let Some(ref dump_ts) = parsed.dump_timestamp {
+        let fallback = format!("Дамп: {dump_ts}");
+        for det in &mut detectors {
+            for ev in &mut det.evidence {
+                if ev.timestamp.is_none() {
+                    ev.timestamp = Some(fallback.clone());
+                }
+            }
+        }
     }
 
     let overall_status = detectors

@@ -18,6 +18,7 @@ data class EvidenceItem(
     val rationale: String,
     val sourceFile: String? = null,
     val lineNumber: Long? = null,
+    val timestamp: String? = null,
 )
 
 @Serializable

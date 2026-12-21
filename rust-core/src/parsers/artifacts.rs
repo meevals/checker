@@ -10,6 +10,7 @@ pub struct ArtifactMatch {
     pub snippet: String,
     pub file: String,
     pub line: u64,
+    pub timestamp: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -39,10 +40,49 @@ impl ArtifactHits {
                     snippet,
                     file: file.to_string(),
                     line: line_num,
+                    timestamp: extract_timestamp(line),
                 });
             }
         }
     }
+}
+
+static FULL_DATE_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\b(20\d{2}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?)\b")
+        .expect("valid full date regex")
+});
+
+static LOGCAT_DATE_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^\s*(\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?)\b")
+        .expect("valid logcat date regex")
+});
+
+/// Extracts a human-readable timestamp from a logcat, UsageStats, dumpstate, or ISO line.
+pub fn extract_timestamp(line: &str) -> Option<String> {
+    if line.len() < 14 {
+        return None;
+    }
+    if line.contains("202") || line.contains("201") {
+        if let Some(caps) = FULL_DATE_RE.captures(line) {
+            if let Some(m) = caps.get(1) {
+                return Some(m.as_str().replace('T', " "));
+            }
+        }
+    }
+    let bytes = line.as_bytes();
+    let trimmed = line.trim_start();
+    if trimmed.len() >= 14
+        && trimmed.as_bytes()[0].is_ascii_digit()
+        && trimmed.as_bytes()[2] == b'-'
+        && bytes.len() >= 14
+    {
+        if let Some(caps) = LOGCAT_DATE_RE.captures(line) {
+            if let Some(m) = caps.get(1) {
+                return Some(m.as_str().to_string());
+            }
+        }
+    }
+    None
 }
 
 pub fn truncate_snippet(s: &str, max_chars: usize) -> String {
@@ -58,7 +98,7 @@ pub fn truncate_snippet(s: &str, max_chars: usize) -> String {
 
 static ROOT_NATIVE_LIB_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(?:^|[^a-zA-Z0-9_.-])(libmagisk(?:boot|init|policy)?\.so|libkpatch\.so|libkptools\.so|libksud\.so|libapd\.so|libbusybox\.so)(?:$|[^a-zA-Z0-9_.-])",
+        r"(?i)(?:^|[^a-zA-Z0-9_.-])(libmagisk(?:boot|init|policy)?\.so|libkpatch\.so|libkptools\.so|libksud\.so|libapd\.so|libbusybox\.so|libriru\.so)(?:$|[^a-zA-Z0-9_.-])",
     )
     .expect("valid root native lib regex")
 });
@@ -72,7 +112,7 @@ static SU_PATH_RE: Lazy<Regex> = Lazy::new(|| {
 
 static ACTIVE_ROOT_RUNTIME_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(/data/adb/rezygisk/[a-zA-Z0-9_.-]+|/data/adb/ksud\b|/data/adb/modules/[a-zA-Z0-9_./-]+|ksu_susfs|KernelSU:\s*susfs|zygiskd(?:64|32)|zn-daemon64|org\.lsposed\.lspd\.Main|brene|copg-vd|trickystore|teesimulator|playintegrityfix|shamiko|rikka\.sui)",
+        r"(?i)(/data/adb/rezygisk/[a-zA-Z0-9_.-]+|/data/adb/ksud\b|/data/adb/modules/[a-zA-Z0-9_./-]+|ksu_susfs|susfs4ksu|KernelSU:\s*susfs|zygiskd(?:64|32)|zn-daemon(?:64)?|neozygisk|zygisksu|zygisk_assistant|org\.lsposed\.lspd\.Main|brene|copg-vd|trickystore|tricky_addon|teesimulator|playintegrityfix|autopif|integrity_box|yurikey|nohello|mountify|meta_overlayfs|bindhosts|shamiko|rikka\.sui|kpatch\b)",
     )
     .expect("valid active root runtime regex")
 });
@@ -86,7 +126,7 @@ static CHEAT_INJECT_RE: Lazy<Regex> = Lazy::new(|| {
 
 static ROOT_PKG_BOUNDARY_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?:^|[^a-zA-Z0-9_.-])(com\.topjohnwu\.magisk|io\.github\.vvb2060\.magisk|io\.github\.huskydg\.magisk|me\.weishu\.kernelsu|io\.github\.a13e300\.mksu|com\.rifsxd\.ksunext|com\.kernelsu\.next|com\.twj\.wksu|me\.bmax\.apatch(?:\.mod)?|com\.sukisu\.ultra(?:\.magica)?|com\.resukisu\.resukisu|io\.github\.a13e300\.ksuwebui|com\.jhc\.detach|org\.lsposed(?:\.[a-zA-Z0-9_]+)?|io\.github\.lsposed\.disableflagsecure|com\.tsng\.hidemyapplist|org\.frknkrc44\.hma_oss|com\.ghostlock\.app|es\.chiteroman\.bootloaderspoof[a-z]*|ru\.blays\.bootloaderspoofer|top\.canyie\.settingsfirewall|com\.reveny\.vbmetafix\.service|com\.reveny\.lunadetector\.bypass|com\.meowna\.keybox|io\.github\.mhmrdd\.libxposed\.ps\.passit|io\.github\.a13e300\.fusefixer|ml\.pyshivam\.imeimasker|io\.mesalabs\.knoxpatch|rikka\.sui|xzr\.hkf)(?:$|[^a-zA-Z0-9_.-])",
+        r"(?:^|[^a-zA-Z0-9_.-])(com\.topjohnwu\.magisk|io\.github\.vvb2060\.magisk|io\.github\.huskydg\.magisk|me\.weishu\.kernelsu|io\.github\.a13e300\.mksu|com\.rifsxd\.ksunext|com\.kernelsu\.next|com\.twj\.wksu|me\.bmax\.apatch(?:\.mod)?|com\.sukisu\.ultra(?:\.magica)?|com\.resukisu\.resukisu|io\.github\.a13e300\.ksuwebui|com\.dergoogler\.mmrl|com\.jhc\.detach|org\.lsposed(?:\.[a-zA-Z0-9_]+)?|io\.github\.lsposed\.disableflagsecure|com\.tsng\.hidemyapplist|org\.frknkrc44\.hma_oss|com\.ghostlock\.app|es\.chiteroman\.bootloaderspoof[a-z]*|ru\.blays\.bootloaderspoofer|top\.canyie\.settingsfirewall|com\.reveny\.vbmetafix\.service|com\.reveny\.lunadetector\.bypass|com\.meowna\.keybox|io\.github\.mhmrdd\.libxposed\.ps\.passit|io\.github\.a13e300\.fusefixer|ml\.pyshivam\.imeimasker|io\.mesalabs\.knoxpatch|rikka\.sui|xzr\.hkf)(?:$|[^a-zA-Z0-9_.-])",
     )
     .expect("valid root pkg regex")
 });
@@ -127,19 +167,31 @@ pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits)
         return;
     }
 
-    // 1. Active root runtime markers (ReZygisk sockets, ksud, /data/adb/modules, zygiskd64, SUSFS, TrickyStore, LSPosed daemon)
+    // 1. Active root runtime markers (ReZygisk, NeoZygisk, ZygiskNext, NoHello, Mountify, SUSFS, TrickyStore, IntegrityBox, LSPosed)
     if line.contains("/data/adb/")
         || line.contains("rezygisk")
+        || line.contains("neozygisk")
         || line.contains("susfs")
         || line.contains("zygiskd")
-        || line.contains("zn-daemon64")
+        || line.contains("zygisksu")
+        || line.contains("zygisk_assistant")
+        || line.contains("zn-daemon")
         || line.contains("lspd.Main")
         || line.contains("trickystore")
         || line.contains("TrickyStore")
+        || line.contains("tricky_addon")
         || line.contains("teesimulator")
         || line.contains("playintegrityfix")
+        || line.contains("autopif")
+        || line.contains("integrity_box")
+        || line.contains("yurikey")
+        || line.contains("nohello")
+        || line.contains("mountify")
+        || line.contains("meta_overlayfs")
+        || line.contains("bindhosts")
         || line.contains("shamiko")
         || line.contains("rikka.sui")
+        || line.contains("kpatch")
     {
         if let Some(caps) = ACTIVE_ROOT_RUNTIME_RE.captures(line) {
             if let Some(m) = caps.get(1) {

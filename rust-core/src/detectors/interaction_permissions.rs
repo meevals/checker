@@ -19,6 +19,7 @@ pub const REMOTE_OR_VIRTUAL_PATTERNS: &[(&str, &str)] = &[
     ("x8sandbox", "Виртуальная песочница (X8 Sandbox)"),
     ("shizuku", "Привилегированный ADB-мост (Shizuku)"),
     ("bin.mt.plus", "MT Manager (модификация APK/smali)"),
+    ("com.np.manager", "NP Manager (модификация APK/DEX)"),
     ("ru.maximoff.apktool", "APKTool M (декомпиляция APK)"),
     ("com.termux", "Termux (Linux-терминал)"),
     ("flar2.exkernelmanager", "EX Kernel Manager (менеджер ядра)"),
@@ -76,7 +77,8 @@ impl Detector for InteractionPermissionsDetector {
                 };
                 evidence.push(
                     EvidenceItem::new(label, m.snippet.clone(), rationale)
-                        .with_file_line(&m.file, m.line),
+                        .with_file_line(&m.file, m.line)
+                        .with_timestamp(m.timestamp.as_deref()),
                 );
             }
         }
@@ -87,6 +89,10 @@ impl Detector for InteractionPermissionsDetector {
                 continue;
             }
             let pkg_lower = pkg.to_ascii_lowercase();
+            let install_ts = meta
+                .first_install_time
+                .as_deref()
+                .map(|t| format!("Установлен: {t}"));
 
             // Known remote/virtual/clicker/crosshair/mod tools
             if let Some((_, desc)) = REMOTE_OR_VIRTUAL_PATTERNS
@@ -100,7 +106,8 @@ impl Detector for InteractionPermissionsDetector {
                         *desc,
                         "Установлен инструмент удалённого управления, автокликер, прицел, виртуалка или модификатор APK.",
                     )
-                    .with_location(Some(&meta.location)),
+                    .with_location(Some(&meta.location))
+                    .with_timestamp(install_ts.as_deref()),
                 );
                 continue;
             }
@@ -145,7 +152,8 @@ impl Detector for InteractionPermissionsDetector {
                                 meta.installer
                             ),
                         )
-                        .with_location(Some(&meta.location)),
+                        .with_location(Some(&meta.location))
+                        .with_timestamp(install_ts.as_deref()),
                     );
                 }
             }

@@ -19,10 +19,12 @@ pub const KNOWN_ROOT_PACKAGES: &[(&str, &str)] = &[
     ("me.bmax.apatch", "APatch Manager"),
     ("me.bmax.apatch.mod", "APatch Mod"),
     ("io.github.a13e300.ksuwebui", "KSU WebUI Standalone"),
+    ("com.dergoogler.mmrl", "MMRL (Менеджер root-модулей Magisk/KSU/APatch)"),
     ("com.ghostlock.app", "GhostLock (Temp-Root / Locked-BL exploit)"),
     // Modern hiding, spoofing & Xposed modules
     ("com.jhc.detach", "Zygisk Detach"),
     ("org.lsposed.manager", "LSPosed Manager"),
+    ("org.lsposed.lspatch", "LSPatch (Rootless Xposed APK Patcher)"),
     ("org.lsposed", "LSPosed Framework"),
     ("io.github.lsposed.disableflagsecure", "Disable FLAG_SECURE (LSPosed)"),
     ("io.github.mhmrdd.libxposed.ps.passit", "LibXposed PassIt"),
@@ -57,7 +59,7 @@ impl Detector for RootManagersDetector {
         let mut has_active_root = false;
         let mut has_manager_only = false;
 
-        // 1. Hard active root runtime evidence (ReZygisk sockets, ksud, /data/adb/modules, BRENE, TrickyStore)
+        // 1. Hard active root runtime evidence (ReZygisk, NeoZygisk, NoHello, Mountify, ksud, /data/adb/modules, SUSFS, TrickyStore)
         for (marker, samples) in &parsed.artifact_hits.active_root_runtime {
             has_active_root = true;
             if let Some(m) = samples.first() {
@@ -67,7 +69,8 @@ impl Detector for RootManagersDetector {
                         m.snippet.clone(),
                         "Подтверждённый активный сокет, демон или модуль в /data/adb.",
                     )
-                    .with_file_line(&m.file, m.line),
+                    .with_file_line(&m.file, m.line)
+                    .with_timestamp(m.timestamp.as_deref()),
                 );
             }
         }
@@ -80,9 +83,10 @@ impl Detector for RootManagersDetector {
                     EvidenceItem::new(
                         format!("Нативная root-библиотека: {lib}"),
                         m.snippet.clone(),
-                        "Обнаружена нативная библиотека Magisk/KernelSU/APatch/BusyBox.",
+                        "Обнаружена нативная библиотека Magisk/KernelSU/APatch/Riru.",
                     )
-                    .with_file_line(&m.file, m.line),
+                    .with_file_line(&m.file, m.line)
+                    .with_timestamp(m.timestamp.as_deref()),
                 );
             }
         }
@@ -96,12 +100,22 @@ impl Detector for RootManagersDetector {
                 let is_hiding_or_exploit = pkg.contains("hma")
                     || pkg.contains("hidemyapplist")
                     || pkg.contains("lsposed")
-                    || pkg.contains("ghostlock");
+                    || pkg.contains("ghostlock")
+                    || pkg.contains("bootloaderspoof")
+                    || pkg.contains("vbmetafix")
+                    || pkg.contains("keybox")
+                    || pkg.contains("lunadetector")
+                    || pkg.contains("settingsfirewall");
                 if is_hiding_or_exploit {
                     has_active_root = true;
                 } else {
                     has_manager_only = true;
                 }
+                let install_ts = parsed
+                    .package_meta
+                    .get(pkg)
+                    .and_then(|pm| pm.first_install_time.as_deref())
+                    .map(|t| format!("Установлен: {t}"));
                 evidence.push(
                     EvidenceItem::new(
                         format!("Установлен пакет: {pkg}"),
@@ -112,7 +126,8 @@ impl Detector for RootManagersDetector {
                             "Установлен APK root-менеджера (проверь наличие активного рута в runtime)."
                         },
                     )
-                    .with_location(parsed.package_locations.get(pkg)),
+                    .with_location(parsed.package_locations.get(pkg))
+                    .with_timestamp(install_ts.as_deref()),
                 );
             }
         }
@@ -128,7 +143,8 @@ impl Detector for RootManagersDetector {
                             m.snippet.clone(),
                             "Пакет root-менеджера или модуля скрытия зафиксирован в системных логах / UsageStats.",
                         )
-                        .with_file_line(&m.file, m.line),
+                        .with_file_line(&m.file, m.line)
+                        .with_timestamp(m.timestamp.as_deref()),
                     );
                 }
             }
@@ -145,7 +161,8 @@ impl Detector for RootManagersDetector {
                             m.snippet.clone(),
                             "Библиотека менеджера получила отказ SELinux (avc: denied в untrusted_app) — признак фейк-рута / APK без реальных прав root.",
                         )
-                        .with_file_line(&m.file, m.line),
+                        .with_file_line(&m.file, m.line)
+                        .with_timestamp(m.timestamp.as_deref()),
                     );
                 }
             }

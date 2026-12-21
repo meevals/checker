@@ -62,6 +62,7 @@ pub struct FfiEvidenceItem {
     pub rationale: String,
     pub source_file: Option<String>,
     pub line_number: Option<u64>,
+    pub timestamp: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -180,6 +181,7 @@ pub fn analyze_bugreport(
                         rationale: e.rationale,
                         source_file: e.source_file,
                         line_number: e.line_number,
+                        timestamp: e.timestamp,
                     })
                     .collect(),
                 visibility_limitations: d.visibility_limitations,
@@ -229,17 +231,19 @@ pub fn get_builtin_signatures() -> Vec<FfiBuiltinSignature> {
 
     let mut out = Vec::new();
 
-    // 1. Active runtime & hiding markers
+    // 1. Active runtime, kernel & hiding markers
     let runtime_markers: &[(&str, &str)] = &[
         ("/data/adb/rezygisk/*", "Активные сокеты и файлы ReZygisk"),
         ("/data/adb/modules/*", "Установленные модули Magisk / KernelSU / APatch"),
         ("/data/adb/ksud", "Демон KernelSU (ksud)"),
-        ("libksud.so / libmagisk*.so / libapd.so", "Нативные root-библиотеки (с фильтром фейк-рута avc: denied)"),
-        ("zygiskd64 / zygiskd32 / zn-daemon64", "Активный демон Zygisk / ZygiskNext"),
+        ("libksud.so / libmagisk*.so / libapd.so / libriru.so", "Нативные root-библиотеки (с фильтром фейк-рута avc: denied)"),
+        ("zygiskd64 / zn-daemon64 / neozygisk / zygisk_assistant", "Активный демон Zygisk / ZygiskNext / NeoZygisk"),
         ("org.lsposed.lspd.Main", "Активный процесс LSPosed"),
-        ("ksu_susfs / KernelSU: susfs", "Ядро с патчем скрытия SUSFS"),
-        ("TrickyStore / TEESimulator / PlayIntegrityFix", "Модули спуфа keybox и Play Integrity"),
-        ("BRENE / COPG-VD / Shamiko", "Модули скрытия root и бутлоадера"),
+        ("ksu_susfs / susfs4ksu / KernelSU: susfs", "Ядро с патчем скрытия SUSFS"),
+        ("NoHello / Shamiko / Mountify / meta_overlayfs / bindhosts", "Модули скрытия Zygisk и маскировки маунтов"),
+        ("TrickyStore / TrickyAddon / TEESimulator / IntegrityBox / YuriKeybox / AutoPIF", "Модули спуфа keybox и Play Integrity"),
+        ("BRENE / COPG-VD / kpatch", "Модули скрытия root, загрузчика и KernelPatch"),
+        ("Кастомное ядро (-Wild / SukiSU / KSU / -dirty / runner@fv-az)", "Аномалии ядра и нестоковый сборщик в /proc/version"),
     ];
     for (pat, desc) in runtime_markers {
         out.push(FfiBuiltinSignature {

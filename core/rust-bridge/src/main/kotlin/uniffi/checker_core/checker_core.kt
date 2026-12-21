@@ -1359,7 +1359,8 @@ data class FfiEvidenceItem (
     var `observed`: kotlin.String, 
     var `rationale`: kotlin.String, 
     var `sourceFile`: kotlin.String?, 
-    var `lineNumber`: kotlin.ULong?
+    var `lineNumber`: kotlin.ULong?, 
+    var `timestamp`: kotlin.String?
 ) {
     
     companion object
@@ -1376,6 +1377,7 @@ public object FfiConverterTypeFfiEvidenceItem: FfiConverterRustBuffer<FfiEvidenc
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -1384,7 +1386,8 @@ public object FfiConverterTypeFfiEvidenceItem: FfiConverterRustBuffer<FfiEvidenc
             FfiConverterString.allocationSize(value.`observed`) +
             FfiConverterString.allocationSize(value.`rationale`) +
             FfiConverterOptionalString.allocationSize(value.`sourceFile`) +
-            FfiConverterOptionalULong.allocationSize(value.`lineNumber`)
+            FfiConverterOptionalULong.allocationSize(value.`lineNumber`) +
+            FfiConverterOptionalString.allocationSize(value.`timestamp`)
     )
 
     override fun write(value: FfiEvidenceItem, buf: ByteBuffer) {
@@ -1393,6 +1396,7 @@ public object FfiConverterTypeFfiEvidenceItem: FfiConverterRustBuffer<FfiEvidenc
             FfiConverterString.write(value.`rationale`, buf)
             FfiConverterOptionalString.write(value.`sourceFile`, buf)
             FfiConverterOptionalULong.write(value.`lineNumber`, buf)
+            FfiConverterOptionalString.write(value.`timestamp`, buf)
     }
 }
 

@@ -2,6 +2,7 @@ pub mod bootloader;
 pub mod custom_rules;
 pub mod injection_overlay;
 pub mod interaction_permissions;
+pub mod kernel_integrity;
 pub mod mounts;
 pub mod root_managers;
 pub mod su_binaries;
@@ -46,6 +47,7 @@ pub struct EvidenceItem {
     pub rationale: String,
     pub source_file: Option<String>,
     pub line_number: Option<u64>,
+    pub timestamp: Option<String>,
 }
 
 impl EvidenceItem {
@@ -60,6 +62,7 @@ impl EvidenceItem {
             rationale: rationale.into(),
             source_file: None,
             line_number: None,
+            timestamp: None,
         }
     }
 
@@ -74,6 +77,16 @@ impl EvidenceItem {
     pub fn with_file_line(mut self, file: impl Into<String>, line: u64) -> Self {
         self.source_file = Some(file.into());
         self.line_number = Some(line);
+        self
+    }
+
+    pub fn with_timestamp(mut self, ts: Option<&str>) -> Self {
+        if let Some(t) = ts {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                self.timestamp = Some(trimmed.to_string());
+            }
+        }
         self
     }
 }
@@ -97,6 +110,7 @@ pub trait Detector {
 pub fn all_detectors() -> Vec<Box<dyn Detector>> {
     vec![
         Box::new(bootloader::BootloaderDetector),
+        Box::new(kernel_integrity::KernelIntegrityDetector),
         Box::new(root_managers::RootManagersDetector),
         Box::new(su_binaries::SuBinariesDetector),
         Box::new(mounts::MountsDetector),
