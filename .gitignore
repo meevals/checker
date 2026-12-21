@@ -1,0 +1,19 @@
+# Build artifacts
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Rust
+rust-core/target/
+Cargo.lock
+
+# Generated native libs & UniFFI bindings (built by CI / build script)
+core/rust-bridge/src/main/jniLibs/
+*.apk
+*.aab
+*.keystore
+*.jks

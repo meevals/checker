@@ -1,0 +1,450 @@
+pub mod detectors;
+pub mod ffi;
+pub mod ingestion;
+pub mod parsers;
+
+use std::path::Path;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use detectors::custom_rules::{CompiledRule, CustomRule};
+use detectors::{all_detectors, DetectorResult, EvidenceItem, FindingStatus};
+use ingestion::{open_source, IngestionError, SectionReader, VendorProfile};
+use parsers::mounts::{parse_mounts_text, MountSource};
+use parsers::properties::parse_cmdline;
+use parsers::services::reset_parser_state;
+use parsers::ParsedBugreport;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceIdentity {
+    pub device_name: String,
+    pub build_model: String,
+    pub serial: String,
+    pub manufacturer: String,
+    pub brand: String,
+    pub model: String,
+    pub android_release: String,
+    pub sdk_int: String,
+    pub firmware: String,
+    pub kernel: String,
+    pub fingerprint: String,
+    pub vendor_profile: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalysisReport {
+    pub input_format: String,
+    pub file_size_bytes: u64,
+    pub total_lines_scanned: u64,
+    pub has_fs_snapshot: bool,
+    pub overall_status: FindingStatus,
+    pub device: DeviceIdentity,
+    pub ingestion_warnings: Vec<String>,
+    pub detectors: Vec<DetectorResult>,
+    pub duration_ms: u64,
+}
+
+pub fn analyze_bugreport_file<P>(
+    path: &Path,
+    on_progress: P,
+) -> Result<AnalysisReport, IngestionError>
+where
+    P: FnMut(&str, u8),
+{
+    analyze_bugreport_file_with_rules(path, &[], on_progress)
+}
+
+/// Core streaming analyzer supporting bugreports and arbitrary files/archives + custom search rules.
+pub fn analyze_bugreport_file_with_rules<P>(
+    path: &Path,
+    custom_rules: &[CustomRule],
+    mut on_progress: P,
+) -> Result<AnalysisReport, IngestionError>
+where
+    P: FnMut(&str, u8),
+{
+    let started = Instant::now();
+    reset_parser_state();
+    on_progress("Detecting input format", 2);
+
+    let mut source = open_source(path)?;
+    let file_size = source.file_size_bytes();
+    let format_name = source.format().display_name().to_string();
+    let main_entry = source.main_entry_name();
+
+    let mut parsed = ParsedBugreport {
+        has_fs_snapshot: source.has_fs_snapshot(),
+        fs_entry_paths: source.fs_entry_paths().to_vec(),
+        ingestion_warnings: source.ingestion_warnings().to_vec(),
+        ..Default::default()
+    };
+
+    // Compile user custom rules once before streaming
+    let mut compiled_rules = Vec::with_capacity(custom_rules.len());
+    for rule in custom_rules {
+        match CompiledRule::compile(rule.clone()) {
+            Ok(cr) => compiled_rules.push(cr),
+            Err(err) => parsed.ingestion_warnings.push(err),
+        }
+    }
+
+    // 1. Read key FS/ snapshot files if present (bounded reads)
+    if source.has_fs_snapshot() {
+        on_progress("Inspecting FS/ snapshot", 10);
+        for candidate in ["proc/self/mountinfo", "proc/1/mountinfo", "proc/mounts"] {
+            if parsed.mounts.is_empty() {
+                if let Some(txt) = source.read_fs_file(candidate, 2 * 1024 * 1024)? {
+                    let entries = parse_mounts_text(&txt, &format!("FS/{candidate}"));
+                    if !entries.is_empty() {
+                        parsed.mounts = entries;
+                        parsed.mounts_source = MountSource::FsSnapshot;
+                    }
+                }
+            }
+        }
+        if let Some(cmdline) = source.read_fs_file("proc/cmdline", 64 * 1024)? {
+            parse_cmdline(&cmdline, &mut parsed.cmdline_params);
+        }
+        if let Some(ver) = source.read_fs_file("proc/version", 16 * 1024)? {
+            let clean = ver.trim();
+            if !clean.is_empty() {
+                let short = clean
+                    .strip_prefix("Linux version ")
+                    .unwrap_or(clean)
+                    .split(" (")
+                    .next()
+                    .unwrap_or(clean)
+                    .trim();
+                parsed.kernel_version = Some(short.to_string());
+            }
+        }
+    }
+
+    // 2. Single streaming pass over primary text entry
+    on_progress("Streaming primary file", 15);
+    let mut last_pct: u8 = 15;
+    SectionReader::read_all(
+        source.as_mut(),
+        |section, line_num, line| {
+            parsed.ingest_line(&main_entry, line_num, section, line, &compiled_rules)
+        },
+        |bytes_read, _lines| {
+            let pct = if file_size > 0 {
+                let ratio = (bytes_read as f64 / (file_size.max(1) as f64)).min(1.0);
+                (15.0 + ratio * 65.0) as u8
+            } else {
+                50
+            };
+            if pct > last_pct {
+                last_pct = pct;
+                on_progress("Streaming primary file", pct);
+            }
+        },
+    )?;
+
+    // 3. Stream extra text entries inside archives (configs, logs, json, FS/ files)
+    on_progress("Scanning archive files", 82);
+    source.stream_extra_text_entries(&mut |entry_name, line_num, line| {
+        parsed.ingest_extra_line(entry_name, line_num, line, &compiled_rules);
+    })?;
+
+    for w in source.ingestion_warnings() {
+        if !parsed.ingestion_warnings.contains(w) {
+            parsed.ingestion_warnings.push(w.clone());
+        }
+    }
+
+    // 4. Identify vendor & run all modular detectors
+    on_progress("Evaluating detectors", 88);
+    let vendor = parsed.vendor();
+    let vendor_profile = VendorProfile::for_vendor(vendor.clone());
+    let mut detectors: Vec<DetectorResult> = all_detectors()
+        .into_iter()
+        .map(|d| d.evaluate(&parsed, &vendor_profile))
+        .collect();
+
+    // 5. Append Custom Rules detector card if user supplied any custom rules
+    if !compiled_rules.is_empty() {
+        let mut custom_status = FindingStatus::Clean;
+        let mut custom_evidence = Vec::new();
+        for hits in parsed.custom_rule_hits.values() {
+            for hit in hits {
+                if hit.severity > custom_status {
+                    custom_status = hit.severity;
+                }
+                custom_evidence.push(
+                    EvidenceItem::new(
+                        format!("Rule: {}", hit.rule_name),
+                        hit.snippet.clone(),
+                        format!("Matched custom pattern '{}'", hit.pattern),
+                    )
+                    .with_file_line(&hit.file, hit.line),
+                );
+            }
+        }
+        let summary = if custom_evidence.is_empty() {
+            format!(
+                "Evaluated {} custom rule(s); no matches found",
+                compiled_rules.len()
+            )
+        } else {
+            format!(
+                "Matched {} hit(s) across {} custom rule(s)",
+                custom_evidence.len(),
+                compiled_rules.len()
+            )
+        };
+        detectors.insert(
+            0,
+            DetectorResult {
+                id: "custom_rules".into(),
+                title: "Custom Rules & Signatures".into(),
+                status: custom_status,
+                summary,
+                evidence: custom_evidence,
+                visibility_limitations:
+                    "Custom rules scan all primary text lines and text-based archive entries (.txt, .log, .json, .xml, .cfg, .conf, .prop, etc.) up to 16 MB per extra entry."
+                        .into(),
+            },
+        );
+    }
+
+    let overall_status = detectors
+        .iter()
+        .map(|d| d.status)
+        .max()
+        .unwrap_or(FindingStatus::Unsupported);
+
+    let prop_opt = |keys: &[&str]| -> Option<String> {
+        for k in keys {
+            if let Some(v) = parsed.properties.get(*k) {
+                if !v.trim().is_empty() {
+                    return Some(v.trim().to_string());
+                }
+            }
+        }
+        None
+    };
+
+    let manufacturer = prop_opt(&["ro.product.manufacturer", "ro.product.vendor.manufacturer"])
+        .unwrap_or_else(|| "Unknown".into());
+    let brand = prop_opt(&["ro.product.brand", "ro.product.vendor.brand"])
+        .unwrap_or_else(|| "Unknown".into());
+    let model = prop_opt(&["ro.product.model", "ro.product.vendor.model"])
+        .unwrap_or_else(|| "Unknown".into());
+    let codename = prop_opt(&["ro.product.device", "ro.product.vendor.device"]).unwrap_or_default();
+    let build_id = prop_opt(&["ro.build.id"]).unwrap_or_default();
+
+    let market_name = prop_opt(&[
+        "ro.product.marketname",
+        "ro.product.vendor.marketname",
+        "ro.vendor.oplus.market.name",
+        "ro.product.odm.marketname",
+    ]);
+    let device_name = market_name.unwrap_or_else(|| {
+        if brand != "Unknown" && !model.to_ascii_lowercase().starts_with(&brand.to_ascii_lowercase()) {
+            format!("{brand} {model}")
+        } else {
+            model.clone()
+        }
+    });
+
+    let build_model = match (codename.is_empty(), build_id.is_empty()) {
+        (false, false) => format!("{model} ({codename}) · {build_id}"),
+        (false, true) => format!("{model} ({codename})"),
+        (true, false) => format!("{model} · {build_id}"),
+        (true, true) => model.clone(),
+    };
+
+    let serial = prop_opt(&["ro.serialno", "ro.boot.serialno", "ro.ril.oem.sno"])
+        .unwrap_or_else(|| "Не указан".into());
+
+    let firmware = vendor_profile
+        .get_prop(&parsed.properties, "os_version_skin")
+        .map(|(_, v)| v.to_string())
+        .or_else(|| prop_opt(&["ro.build.display.id", "ro.build.version.incremental"]))
+        .unwrap_or_else(|| "Unknown".into());
+
+    let kernel = parsed
+        .kernel_version
+        .clone()
+        .unwrap_or_else(|| "Не указано".into());
+
+    let device = DeviceIdentity {
+        device_name,
+        build_model,
+        serial,
+        manufacturer,
+        brand,
+        model,
+        android_release: prop_opt(&["ro.build.version.release"]).unwrap_or_else(|| "Unknown".into()),
+        sdk_int: prop_opt(&["ro.build.version.sdk"]).unwrap_or_else(|| "Unknown".into()),
+        firmware,
+        kernel,
+        fingerprint: prop_opt(&["ro.build.fingerprint"]).unwrap_or_else(|| "Unknown".into()),
+        vendor_profile: vendor.display_name(),
+    };
+
+    on_progress("Complete", 100);
+
+    Ok(AnalysisReport {
+        input_format: format_name,
+        file_size_bytes: file_size,
+        total_lines_scanned: parsed.total_lines,
+        has_fs_snapshot: parsed.has_fs_snapshot,
+        overall_status,
+        device,
+        ingestion_warnings: parsed.ingestion_warnings,
+        detectors,
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+    use zip::write::SimpleFileOptions;
+
+    fn sample_clean_coloros_text() -> String {
+        r#"========================================================
+== dumpstate: 2026-12-13 10:00:00
+========================================================
+Build fingerprint: 'OPPO/CPH2581/OP594DL1:14/UKQ1.230924.001/U.18e4:user/release-keys'
+
+------ SYSTEM PROPERTIES (getprop) ------
+[ro.product.manufacturer]: [OPPO]
+[ro.product.brand]: [OPPO]
+[ro.product.model]: [CPH2581]
+[ro.product.model_for_attestation]: [CPH2581]
+[ro.build.version.release]: [14]
+[ro.build.version.sdk]: [34]
+[ro.build.tags]: [release-keys]
+[ro.build.type]: [user]
+[ro.boot.verifiedbootstate]: [green]
+[ro.boot.vbmeta.device_state]: [locked]
+[ro.boot.veritymode]: [enforcing]
+[ro.oem_unlock_supported]: [1]
+[ro.secure]: [1]
+[ro.debuggable]: [0]
+
+------ PROCESSES AND THREADS (ps -A -T) ------
+u0_a123 1234 1235 1000 100 0 0 S ADB-JDWP Connect
+u0_a123 1234 1236 1000 100 0 0 S com.tencent.ig
+
+------ SYSTEM LOG (logcat) ------
+12-13 10:00:01.000 1000 1001 I AlarmManager: AlarmManagerService$Injector initialized
+12-13 10:00:02.000 1000 1001 I OplusSys: OplusCommonInjector hooked
+12-13 10:00:03.000 1000 1001 I Kernel: idle_inject thread active
+12-13 10:00:04.000 1000 1001 I AppUI: {"button":"Execute","enabled":true}
+"#
+        .to_string()
+    }
+
+    #[test]
+    fn clean_plain_text_without_extension_marks_mounts_unsupported_and_no_false_positives() {
+        let mut tmp = NamedTempFile::new().unwrap();
+        tmp.write_all(sample_clean_coloros_text().as_bytes()).unwrap();
+
+        let report = analyze_bugreport_file(tmp.path(), |_, _| {}).unwrap();
+        assert_eq!(report.input_format, "Plain text bugreport");
+        assert!(!report.has_fs_snapshot);
+
+        let mounts = report.detectors.iter().find(|d| d.id == "mounts").unwrap();
+        assert_eq!(mounts.status, FindingStatus::Unsupported);
+
+        let bootloader = report.detectors.iter().find(|d| d.id == "bootloader").unwrap();
+        assert_eq!(bootloader.status, FindingStatus::Clean);
+        assert!(bootloader.evidence.iter().all(|e| e.line_number.is_some()));
+
+        let inj = report.detectors.iter().find(|d| d.id == "injection_overlay").unwrap();
+        assert_eq!(inj.status, FindingStatus::Clean);
+    }
+
+    #[test]
+    fn custom_rules_and_line_window_work_across_zip_entries() {
+        let tmp = NamedTempFile::new().unwrap();
+        {
+            let mut zw = zip::ZipWriter::new(tmp.reopen().unwrap());
+            let opts = SimpleFileOptions::default();
+
+            zw.start_file("bugreport-CPH2581-2026.txt", opts).unwrap();
+            zw.write_all(sample_clean_coloros_text().as_bytes()).unwrap();
+
+            zw.start_file("configs/aim_profile.json", opts).unwrap();
+            zw.write_all(b"{\n  \"mode\": \"stealth\",\n  \"aimbot_fov\": 45\n}\n")
+                .unwrap();
+
+            zw.start_file("FS/proc/mounts", opts).unwrap();
+            zw.write_all(
+                b"oplus_overlay /system/app overlay ro,lowerdir=/my_product/app:/system/app 0 0\n\
+                  tmpfs /system/bin tmpfs rw,seclabel 0 0\n",
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+
+        let rules = vec![CustomRule {
+            id: "r1".into(),
+            name: "Aimbot config".into(),
+            pattern: "aimbot_fov".into(),
+            is_regex: false,
+            case_sensitive: false,
+            severity: FindingStatus::Danger,
+        }];
+
+        let report = analyze_bugreport_file_with_rules(tmp.path(), &rules, |_, _| {}).unwrap();
+        let custom = report.detectors.iter().find(|d| d.id == "custom_rules").unwrap();
+        assert_eq!(custom.status, FindingStatus::Danger);
+        assert_eq!(custom.evidence.len(), 1);
+        assert_eq!(custom.evidence[0].source_file.as_deref(), Some("configs/aim_profile.json"));
+        assert_eq!(custom.evidence[0].line_number, Some(3));
+
+        // Verify streaming line window reader jumps directly to line 3 of configs/aim_profile.json
+        let mut src = open_source(tmp.path()).unwrap();
+        let window = src.read_lines_window("configs/aim_profile.json", 3, 2).unwrap();
+        assert!(window.iter().any(|(ln, txt)| *ln == 3 && txt.contains("aimbot_fov")));
+    }
+
+    #[test]
+    fn truncated_corrupted_zip_recovers_partially_without_failing() {
+        let tmp = NamedTempFile::new().unwrap();
+        let mut raw_zip = Vec::new();
+        {
+            let cursor = std::io::Cursor::new(&mut raw_zip);
+            let mut zw = zip::ZipWriter::new(cursor);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("bugreport-truncated.txt", opts).unwrap();
+            zw.write_all(sample_clean_coloros_text().as_bytes()).unwrap();
+            zw.write_all(b"\n------ SYSTEM LOG ------\n12-13 10:02:00 100 100 E su: exec /data/adb/ksu/bin/su\n")
+                .unwrap();
+            zw.finish().unwrap();
+        }
+        raw_zip.truncate(raw_zip.len() - 60);
+        std::fs::write(tmp.path(), &raw_zip).unwrap();
+
+        let report = analyze_bugreport_file(tmp.path(), |_, _| {}).unwrap();
+        assert_eq!(report.input_format, "ZIP archive (partial recovery)");
+        let su = report.detectors.iter().find(|d| d.id == "su_binaries").unwrap();
+        assert_eq!(su.status, FindingStatus::Danger);
+        assert!(su.evidence[0].line_number.is_some());
+    }
+
+    #[test]
+    fn gzip_text_bugreport_detected_by_magic_bytes() {
+        let tmp = NamedTempFile::new().unwrap();
+        {
+            let mut enc = GzEncoder::new(tmp.reopen().unwrap(), Compression::fast());
+            enc.write_all(sample_clean_coloros_text().as_bytes()).unwrap();
+            enc.finish().unwrap();
+        }
+        let report = analyze_bugreport_file(tmp.path(), |_, _| {}).unwrap();
+        assert_eq!(report.input_format, "GZIP compressed text");
+    }
+}

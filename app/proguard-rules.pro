@@ -1,0 +1,4 @@
+-keep class uniffi.checker_core.** { *; }
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-dontwarn com.sun.jna.**

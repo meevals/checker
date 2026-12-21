@@ -1,0 +1,72 @@
+name: Build Checker APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Rust & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Run Rust unit & integration tests
+        working-directory: rust-core
+        run: cargo test --verbose
+
+      - name: Build native Rust libraries (arm64-v8a, armeabi-v7a, x86_64)
+        working-directory: rust-core
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o ../core/rust-bridge/src/main/jniLibs \
+            build --release
+
+      - name: Regenerate UniFFI Kotlin bindings
+        working-directory: rust-core
+        run: |
+          cargo build --lib
+          cargo run --features bindgen-cli --bin uniffi-bindgen -- \
+            generate --library target/debug/libchecker_core.so \
+            --language kotlin \
+            --out-dir ../core/rust-bridge/src/main/kotlin
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Kotlin unit tests & assemble APKs
+        run: |
+          chmod +x gradlew
+          ./gradlew :core:evidence:test :core:report:test :app:assembleDebug :app:assembleRelease --no-daemon
+
+      - name: Upload Debug APK (ready to install)
+        uses: actions/upload-artifact@v4
+        with:
+          name: checker-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: Upload Release APK (unsigned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: checker-release-apk
+          path: app/build/outputs/apk/release/*.apk

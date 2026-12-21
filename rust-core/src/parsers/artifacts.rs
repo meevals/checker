@@ -1,0 +1,248 @@
+use std::collections::BTreeMap;
+
+use once_cell::sync::Lazy;
+use regex::Regex;
+
+const MAX_SNIPPETS_PER_CATEGORY: usize = 32;
+
+#[derive(Debug, Clone)]
+pub struct ArtifactMatch {
+    pub snippet: String,
+    pub file: String,
+    pub line: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct ArtifactHits {
+    pub root_libs: BTreeMap<String, Vec<ArtifactMatch>>,
+    pub fake_root_probes: BTreeMap<String, Vec<ArtifactMatch>>,
+    pub root_packages_in_logs: BTreeMap<String, Vec<ArtifactMatch>>,
+    pub su_paths: BTreeMap<String, Vec<ArtifactMatch>>,
+    pub active_root_runtime: BTreeMap<String, Vec<ArtifactMatch>>,
+    pub cheat_injection: BTreeMap<String, Vec<ArtifactMatch>>,
+    pub web_cast_and_ports: BTreeMap<String, Vec<ArtifactMatch>>,
+}
+
+impl ArtifactHits {
+    fn record(
+        map: &mut BTreeMap<String, Vec<ArtifactMatch>>,
+        key: &str,
+        file: &str,
+        line_num: u64,
+        line: &str,
+    ) {
+        let entry = map.entry(key.to_string()).or_default();
+        if entry.len() < MAX_SNIPPETS_PER_CATEGORY {
+            let snippet = truncate_snippet(line, 180);
+            if !entry.iter().any(|m| m.file == file && m.line == line_num) {
+                entry.push(ArtifactMatch {
+                    snippet,
+                    file: file.to_string(),
+                    line: line_num,
+                });
+            }
+        }
+    }
+}
+
+pub fn truncate_snippet(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+static ROOT_NATIVE_LIB_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[^a-zA-Z0-9_.-])(libmagisk(?:boot|init|policy)?\.so|libkpatch\.so|libkptools\.so|libksud\.so|libapd\.so|libbusybox\.so)(?:$|[^a-zA-Z0-9_.-])",
+    )
+    .expect("valid root native lib regex")
+});
+
+static SU_PATH_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?:^|[\s:'"=,(\[])(/data/adb/[a-zA-Z0-9_./-]+|/system/(?:x?bin)/su|/sbin/su|/vendor/bin/su|/su/bin/su)(?:$|[\s:'"=,\)\]])"#,
+    )
+    .expect("valid su path regex")
+});
+
+static ACTIVE_ROOT_RUNTIME_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)(/data/adb/rezygisk/[a-zA-Z0-9_.-]+|/data/adb/ksud\b|/data/adb/modules/[a-zA-Z0-9_./-]+|ksu_susfs|brene|copg-vd|trickystore|teesimulator)",
+    )
+    .expect("valid active root runtime regex")
+});
+
+static CHEAT_INJECT_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[^a-zA-Z0-9_.-])(frida-server|frida-agent|frida-gadget|gum-js-loop|re\.frida\.server|libfrida-gadget\.so|libgum\.so|libsubstrate\.so|com\.saurik\.substrate|catch_\.me_\.if_\.you_\.can|com\.gameguardian|com\.chelpus\.lackypatch|com\.dimonvideo\.luckypatcher|ru\.gisti\.luckypatcher)(?:$|[^a-zA-Z0-9_.-])",
+    )
+    .expect("valid cheat/injection regex")
+});
+
+static ROOT_PKG_BOUNDARY_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?:^|[^a-zA-Z0-9_.-])(com\.topjohnwu\.magisk|io\.github\.vvb2060\.magisk|io\.github\.huskydg\.magisk|me\.weishu\.kernelsu|io\.github\.a13e300\.mksu|com\.rifsxd\.ksunext|me\.bmax\.apatch|com\.sukisu\.ultra(?:\.magica)?|com\.resukisu\.resukisu|org\.lsposed(?:\.[a-zA-Z0-9_]+)?|com\.tsng\.hidemyapplist|org\.frknkrc44\.hma_oss|com\.ghostlock\.app)(?:$|[^a-zA-Z0-9_.-])",
+    )
+    .expect("valid root pkg regex")
+});
+
+static LOCALHOST_WEB_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(https?://(?:127\.0\.0\.1|localhost):\d{2,5}[^\s'\x22}\]]*|(?:127\.0\.0\.1|0\.0\.0\.0|\*):(?:27042|8080|8888|9090|7890)\b)")
+        .expect("valid localhost/port regex")
+});
+
+/// Silent 4-layer noise filter: skips manifest `<queries>`, OEM allowlist strings, and probe noise from other detectors.
+pub fn is_known_false_positive_line(line: &str) -> bool {
+    const FP_MARKERS: &[&str] = &[
+        "queriesPackages=",
+        "sAllowedList:",
+        "AlarmManagerService$Injector",
+        "OplusCommonInjector",
+        "idle_inject",
+        "ADB-JDWP Connect",
+        "MiuiInjector",
+        "InjectorImpl",
+        "SystemServerInjector",
+        "libmodemsmartengine_jni.modem.so",
+        "VirtualAppCameraService",
+        "KeyAttestationWarningActivity",
+        "getFledgeKAnonKeyAttestationEnabled",
+        "com.eltavine.duckdetector",
+        "io.github.vvb2060.mahoshojo",
+        "com.reveny.nativecheck",
+        "icu.nullptr.applistdetector",
+        "com.tsng.applistdetector",
+        "Wild_Detector",
+    ];
+    FP_MARKERS.iter().any(|fp| line.contains(fp))
+}
+
+pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits) {
+    if line.is_empty() || is_known_false_positive_line(line) {
+        return;
+    }
+
+    // 1. Active root runtime markers (ReZygisk sockets, ksud, /data/adb/modules, BRENE, COPG-VD, TrickyStore)
+    if line.contains("/data/adb/")
+        || line.contains("rezygisk")
+        || line.contains("ksu_susfs")
+        || line.contains("trickystore")
+        || line.contains("teesimulator")
+    {
+        if let Some(caps) = ACTIVE_ROOT_RUNTIME_RE.captures(line) {
+            if let Some(m) = caps.get(1) {
+                ArtifactHits::record(
+                    &mut hits.active_root_runtime,
+                    m.as_str(),
+                    file,
+                    line_num,
+                    line,
+                );
+            }
+        }
+    }
+
+    // 2. Native root libraries — distinguish unprivileged avc: denied (fake-root APK) vs real usage!
+    if line.contains(".so") {
+        if let Some(caps) = ROOT_NATIVE_LIB_RE.captures(line) {
+            if let Some(m) = caps.get(1) {
+                let lib_name = m.as_str().to_ascii_lowercase();
+                if line.contains("avc:") && line.contains("denied") && line.contains("untrusted_app") {
+                    ArtifactHits::record(&mut hits.fake_root_probes, &lib_name, file, line_num, line);
+                } else {
+                    ArtifactHits::record(&mut hits.root_libs, &lib_name, file, line_num, line);
+                }
+            }
+        }
+    }
+
+    // 3. su binary / /data/adb paths
+    if line.contains("/data/adb/") || line.contains("/bin/su") || line.contains("/sbin/su") {
+        if let Some(caps) = SU_PATH_RE.captures(line) {
+            if let Some(m) = caps.get(1) {
+                if !(line.contains("avc:") && line.contains("denied") && line.contains("untrusted_app")) {
+                    ArtifactHits::record(&mut hits.su_paths, m.as_str(), file, line_num, line);
+                }
+            }
+        }
+    }
+
+    // 4. Known 2026 root manager / hiding / temp-root package references
+    if line.contains("magisk")
+        || line.contains("kernelsu")
+        || line.contains("ksunext")
+        || line.contains("mksu")
+        || line.contains("apatch")
+        || line.contains("sukisu")
+        || line.contains("resukisu")
+        || line.contains("lsposed")
+        || line.contains("hidemyapplist")
+        || line.contains("hma_oss")
+        || line.contains("ghostlock")
+    {
+        if let Some(caps) = ROOT_PKG_BOUNDARY_RE.captures(line) {
+            if let Some(m) = caps.get(1) {
+                ArtifactHits::record(
+                    &mut hits.root_packages_in_logs,
+                    m.as_str(),
+                    file,
+                    line_num,
+                    line,
+                );
+            }
+        }
+    }
+
+    // 5. Cheat / instrumentation signatures
+    if line.contains("frida")
+        || line.contains("Frida")
+        || line.contains("gum-js-loop")
+        || line.contains("libgum")
+        || line.contains("substrate")
+        || line.contains("gameguardian")
+        || line.contains("GameGuardian")
+        || line.contains("luckypatch")
+        || line.contains("lackypatch")
+        || line.contains("catch_.me_.if_.you_.can")
+    {
+        if let Some(caps) = CHEAT_INJECT_RE.captures(line) {
+            if let Some(m) = caps.get(1) {
+                ArtifactHits::record(
+                    &mut hits.cheat_injection,
+                    &m.as_str().to_ascii_lowercase(),
+                    file,
+                    line_num,
+                    line,
+                );
+            }
+        }
+    }
+
+    // 6. Web cast / localhost browser intents / open local ports / MediaProjection
+    if (line.contains("127.0.0.1:") || line.contains("localhost:") || line.contains(":27042"))
+        && (line.contains("http://") || line.contains("https://") || line.contains("LISTEN"))
+    {
+        if let Some(caps) = LOCALHOST_WEB_RE.captures(line) {
+            if let Some(m) = caps.get(1) {
+                ArtifactHits::record(
+                    &mut hits.web_cast_and_ports,
+                    m.as_str(),
+                    file,
+                    line_num,
+                    line,
+                );
+            }
+        }
+    }
+    if line.contains("PROJECT_MEDIA") && line.contains("allow") && !line.contains("ignore") && !line.contains("deny") {
+        ArtifactHits::record(&mut hits.web_cast_and_ports, "PROJECT_MEDIA", file, line_num, line);
+    }
+    if line.contains("TYPE_APPLICATION_OVERLAY") && line.contains("Window{") {
+        ArtifactHits::record(&mut hits.web_cast_and_ports, "ACTIVE_OVERLAY_WINDOW", file, line_num, line);
+    }
+}
