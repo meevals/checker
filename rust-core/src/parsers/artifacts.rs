@@ -330,4 +330,17 @@ pub fn scan_line(file: &str, line_num: u64, line: &str, hits: &mut ArtifactHits)
     if line.contains("TYPE_APPLICATION_OVERLAY") && line.contains("Window{") {
         ArtifactHits::record(&mut hits.web_cast_and_ports, "ACTIVE_OVERLAY_WINDOW", file, line_num, line);
     }
+
+    // 7. Historical uninstalled risk tools in ZenRules / ColorOS Security Center ("get risk apps:")
+    if line.contains("removeAutomaticZenRules") || line.contains("get risk apps:") {
+        for &(pkg, _) in &[
+            ("com.pipidistrtop.hzunlocker", "HzUnlocker"),
+            ("io.github.muntashirakon.setedit", "SetEdit OSS"),
+            ("com.netvor.settings.database.editor", "SetEdit"),
+        ] {
+            if line.contains(pkg) {
+                ArtifactHits::record(&mut hits.web_cast_and_ports, pkg, file, line_num, line);
+            }
+        }
+    }
 }

@@ -53,30 +53,67 @@ impl Detector for InjectionOverlayDetector {
             }
         }
 
+        const SAFE_OVERLAY_APPS: &[&str] = &[
+            "com.discord",
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "com.whatsapp",
+            "com.viber.voip",
+            "com.vkontakte.android",
+            "com.instagram.android",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.spotify.music",
+            "tv.twitch.android.app",
+            "com.twitch.android.app",
+            "com.yandex.",
+            "ru.ozon.",
+        ];
+
         let mut third_party_overlays: Vec<&String> = parsed
             .overlay_packages
             .iter()
-            .filter(|pkg| !vendor.is_trusted_oem_package(pkg))
+            .filter(|pkg| {
+                if vendor.is_trusted_oem_package(pkg) {
+                    return false;
+                }
+                if SAFE_OVERLAY_APPS.iter().any(|s| pkg.as_str() == *s || pkg.starts_with(s)) {
+                    return false;
+                }
+                // If we have PackageMeta, skip regular Play Store / OEM Store apps (keep only sideloaded / unknown installer)
+                if let Some(meta) = parsed.package_meta.get(*pkg) {
+                    if !meta.is_data_app {
+                        return false;
+                    }
+                    if meta.installer == "com.android.vending"
+                        || meta.installer.contains("heytap.market")
+                        || meta.installer.contains("xiaomi.mipicks")
+                        || meta.installer.contains("oplus.sau")
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
             .collect();
         third_party_overlays.sort();
 
         for pkg in third_party_overlays.iter().take(20) {
             escalate(FindingStatus::Warning);
+            let install_ts = parsed
+                .package_meta
+                .get(*pkg)
+                .and_then(|pm| pm.first_install_time.as_deref())
+                .map(|t| format!("Установлен: {t}"));
             evidence.push(
                 EvidenceItem::new(
-                    "Third-party SYSTEM_ALERT_WINDOW",
+                    "Сторонний оверлей (SYSTEM_ALERT_WINDOW)",
                     (*pkg).clone(),
-                    "App holds draw-over-other-apps permission.",
+                    "Приложение (установлено вне Play Store) имеет право рисовать поверх экрана.",
                 )
-                .with_location(parsed.overlay_locations.get(*pkg)),
+                .with_location(parsed.overlay_locations.get(*pkg))
+                .with_timestamp(install_ts.as_deref()),
             );
-        }
-        if third_party_overlays.len() > 20 {
-            evidence.push(EvidenceItem::new(
-                "Additional overlay apps",
-                format!("+{} more third-party package(s)", third_party_overlays.len() - 20),
-                "Truncated list of packages with SYSTEM_ALERT_WINDOW=allow.",
-            ));
         }
 
         if status == FindingStatus::Clean && parsed.total_lines == 0 {

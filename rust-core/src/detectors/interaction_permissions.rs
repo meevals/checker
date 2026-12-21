@@ -70,6 +70,11 @@ impl Detector for InteractionPermissionsDetector {
                         "Активное окно поверх экрана".to_string(),
                         "В dumpsys window зафиксировано активное окно TYPE_APPLICATION_OVERLAY.",
                     )
+                } else if marker.contains("hzunlocker") || marker.contains("setedit") || marker.contains("settings.database.editor") {
+                    (
+                        format!("След удалённого инструмента: {marker}"),
+                        "Пакет зафиксирован в журнале безопасности / истории удалений Android.",
+                    )
                 } else {
                     (
                         format!("Локальный веб-порт / браузер: {marker}"),
