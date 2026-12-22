@@ -88,6 +88,8 @@ rikka.sui | Rikka Sui (root-интерфейс) | Root
 xzr.hkf | Horizon Kernel Flasher | Ядро
 
 # --- Лоадеры, инжекторы и патчеры ---
+com.flame.ud | Сторонний лоадер (Flame UD) | Лоадеры
+com.counterflame.unlocked | Модифицированный / разлоченный клиент | Лоадеры
 com.goosecheats.launcher | Сторонний лоадер (GooseCheats) | Лоадеры
 com.planula.loader | Сторонний лоадер (Planula) | Лоадеры
 data/data/tv.pluto.android/files | Скрытый каталог файлов лоадера | Лоадеры
