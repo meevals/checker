@@ -11,7 +11,7 @@ use crate::detectors::custom_rules::CompiledRule;
 use crate::detectors::{FindingStatus, SourceLocation};
 use crate::ingestion::{SectionKind, Vendor};
 
-const MAX_HITS_PER_CUSTOM_RULE: usize = 50;
+const MAX_HITS_PER_CUSTOM_RULE: usize = 1;
 
 #[derive(Debug, Clone)]
 pub struct CustomRuleHit {
@@ -93,7 +93,7 @@ impl ParsedBugreport {
         line: &str,
         compiled_rules: &[CompiledRule],
     ) {
-        if compiled_rules.is_empty() || line.is_empty() {
+        if compiled_rules.is_empty() || line.is_empty() || artifacts::is_known_false_positive_line(line) {
             return;
         }
         for cr in compiled_rules {

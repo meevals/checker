@@ -7,6 +7,33 @@ import dev.meevals.checker.core.report.CustomRulesParser
 import dev.meevals.checker.core.report.ReportExporter
 import java.io.File
 
+class RulesDbStore(private val context: Context) {
+    private val file = File(context.filesDir, "rules_db.txt")
+
+    fun loadRawText(): String {
+        if (!file.isFile || file.length() == 0L) {
+            val defaultText = loadBundledDefault()
+            file.writeText(defaultText)
+            return defaultText
+        }
+        return runCatching { file.readText() }.getOrElse { loadBundledDefault() }
+    }
+
+    fun saveRawText(content: String) {
+        file.writeText(content)
+    }
+
+    fun resetToDefault(): String {
+        val defaultText = loadBundledDefault()
+        file.writeText(defaultText)
+        return defaultText
+    }
+
+    private fun loadBundledDefault(): String = runCatching {
+        context.assets.open("rules_db.txt").bufferedReader().use { it.readText() }
+    }.getOrDefault("[ANDROID:CRITICAL]\n\n[ANDROID:WARNING]\n\n[IOS:CRITICAL]\n\n[IOS:WARNING]\n\n[IGNORE]\n")
+}
+
 class CustomRulesStore(context: Context) {
     private val file = File(context.filesDir, "custom_rules.json")
 

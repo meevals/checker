@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
                     vm.ensureLoaded(this@MainActivity)
                 }
 
-                // Strictly "*/*" so users can pick any file format (zip, txt, log, json, gz, no extension)
+                // Strictly "*/*" so users can pick any file format (zip, txt, log, json, gz, ips, plist, no extension)
                 val openFileLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument(),
                 ) { uri ->
@@ -49,41 +49,51 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.OpenDocument(),
                 ) { uri ->
                     if (uri != null) {
-                        vm.importRulesFromUri(this, uri)
+                        vm.importRulesDbFromUri(this, uri)
                     }
                 }
 
-                fun shareExport(format: ExportFormat) {
-                    val file = vm.exportReportFile(this, format) ?: return
+                fun shareFile(file: java.io.File, mime: String, title: String) {
                     val contentUri = FileProvider.getUriForFile(
                         this,
                         "${packageName}.fileprovider",
                         file,
                     )
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = format.mimeType
+                        type = mime
                         putExtra(Intent.EXTRA_STREAM, contentUri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    startActivity(Intent.createChooser(shareIntent, "Поделиться отчётом"))
+                    startActivity(Intent.createChooser(shareIntent, title))
                 }
 
                 CheckerScreen(
                     state = state,
                     onSelectTab = vm::selectTab,
+                    onSelectScanPlatform = vm::selectScanPlatform,
                     onPickFile = { openFileLauncher.launch(arrayOf("*/*")) },
-                    onImportRulesFile = { importRulesLauncher.launch(arrayOf("*/*")) },
+                    onImportRulesTxt = { importRulesLauncher.launch(arrayOf("*/*")) },
+                    onExportRulesTxt = {
+                        shareFile(vm.exportRulesDbFile(this), "text/plain", "Экспорт rules_db.txt")
+                    },
+                    onSaveRulesTxt = { text -> vm.saveRulesDbText(this, text) },
+                    onResetRulesTxt = { vm.resetRulesDbToDefault(this) },
+                    onAddDbRule = { plat, sev, pat, desc, cat, regex ->
+                        vm.addDbRule(this, plat, sev, pat, desc, cat, regex)
+                    },
                     onSelectFilter = vm::selectFilter,
                     onToggleDetector = vm::toggleDetectorExpanded,
+                    onDismissFinding = vm::dismissFinding,
+                    onRestoreDismissed = vm::restoreDismissedFindings,
                     onJumpToLine = vm::openLineViewer,
                     onCloseLineViewer = vm::closeLineViewer,
                     onSaveReport = { note -> vm.saveCurrentReport(this, note) },
                     onOpenSavedReport = vm::openSavedReport,
                     onDeleteSavedReport = { id -> vm.deleteSavedReport(this, id) },
-                    onAddRule = { name, pat, regex, sev -> vm.addCustomRule(this, name, pat, regex, sev) },
-                    onToggleRule = { id -> vm.toggleCustomRule(this, id) },
-                    onDeleteRule = { id -> vm.deleteCustomRule(this, id) },
-                    onExport = ::shareExport,
+                    onExport = { fmt ->
+                        val file = vm.exportReportFile(this, fmt) ?: return@CheckerScreen
+                        shareFile(file, fmt.mimeType, "Поделиться отчётом")
+                    },
                     onClearToast = vm::clearToast,
                 )
             }

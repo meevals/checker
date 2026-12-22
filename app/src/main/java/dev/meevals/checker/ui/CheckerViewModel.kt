@@ -8,13 +8,15 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.meevals.checker.core.bridge.BugreportAnalyzerBridge
-import dev.meevals.checker.core.evidence.CustomRule
+import dev.meevals.checker.core.evidence.EvidenceItem
 import dev.meevals.checker.core.evidence.FileLine
 import dev.meevals.checker.core.evidence.FindingStatus
 import dev.meevals.checker.core.report.AnalysisReport
-import dev.meevals.checker.core.report.CustomRulesParser
+import dev.meevals.checker.core.report.DbRuleEntry
 import dev.meevals.checker.core.report.ReportExporter
-import dev.meevals.checker.data.CustomRulesStore
+import dev.meevals.checker.core.report.RulePlatform
+import dev.meevals.checker.core.report.RulesDbParser
+import dev.meevals.checker.data.RulesDbStore
 import dev.meevals.checker.data.SavedChecksStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +27,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.util.UUID
 
 enum class AppTab { OVERVIEW, LOGS, RULES, HISTORY }
 
@@ -51,17 +52,23 @@ data class CheckerUiState(
     val progressStage: String = "",
     val progressPercent: Int = 0,
     val report: AnalysisReport? = null,
+    val dismissedFindingKeys: Set<String> = emptySet(),
     val isCurrentReportSaved: Boolean = false,
     val canJumpToSourceFile: Boolean = false,
     val errorMessage: String? = null,
     val selectedFilter: FindingStatus? = null,
     val expandedDetectorIds: Set<String> = emptySet(),
-    val builtinSignatures: List<dev.meevals.checker.core.evidence.BuiltinSignature> = emptyList(),
-    val customRules: List<CustomRule> = emptyList(),
+    val rulesDbText: String = "",
+    val dbRules: List<DbRuleEntry> = emptyList(),
+    val ignorePatterns: List<String> = emptyList(),
+    val scanPlatformFilter: RulePlatform? = null, // null = Auto (Android + iOS)
     val savedChecks: List<AnalysisReport> = emptyList(),
     val lineViewer: LineViewerState? = null,
     val toastMessage: String? = null,
 )
+
+fun findingDismissKey(item: EvidenceItem): String =
+    "${item.label}|${item.sourceFile.orEmpty()}|${item.lineNumber ?: -1L}"
 
 class CheckerViewModel : ViewModel() {
 
@@ -76,13 +83,14 @@ class CheckerViewModel : ViewModel() {
         initialized = true
         val appCtx = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            val rules = CustomRulesStore(appCtx).load()
+            val rawDb = RulesDbStore(appCtx).loadRawText()
+            val parsed = RulesDbParser.parse(rawDb)
             val saved = SavedChecksStore(appCtx).loadAll()
-            val builtins = runCatching { BugreportAnalyzerBridge.loadBuiltinSignatures() }.getOrDefault(emptyList())
             _uiState.update {
                 it.copy(
-                    builtinSignatures = builtins,
-                    customRules = rules,
+                    rulesDbText = rawDb,
+                    dbRules = parsed.rules,
+                    ignorePatterns = parsed.ignorePatterns,
                     savedChecks = saved,
                 )
             }
@@ -93,8 +101,20 @@ class CheckerViewModel : ViewModel() {
         _uiState.update { it.copy(activeTab = tab) }
     }
 
+    fun selectScanPlatform(platform: RulePlatform?) {
+        _uiState.update { it.copy(scanPlatformFilter = platform) }
+    }
+
     fun clearToast() {
         _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun dismissFinding(key: String) {
+        _uiState.update { it.copy(dismissedFindingKeys = it.dismissedFindingKeys + key) }
+    }
+
+    fun restoreDismissedFindings() {
+        _uiState.update { it.copy(dismissedFindingKeys = emptySet()) }
     }
 
     fun analyzeUri(context: Context, uri: Uri) {
@@ -121,11 +141,15 @@ class CheckerViewModel : ViewModel() {
                 activeStagedFile = stagedFile
 
                 var lastUiEmitMs = 0L
-                val rules = _uiState.value.customRules
-                val report = BugreportAnalyzerBridge.analyze(
+                val st = _uiState.value
+                val autoPlatform = st.scanPlatformFilter ?: detectPlatformFromFilename(displayName)
+                val activeRules = RulesDbParser.toCustomRules(st.dbRules, autoPlatform)
+                val ignores = st.ignorePatterns
+
+                val rawReport = BugreportAnalyzerBridge.analyze(
                     filePath = stagedFile.absolutePath,
                     displayFileName = displayName,
-                    customRules = rules,
+                    customRules = activeRules,
                     onProgress = { stage, percent ->
                         val now = SystemClock.elapsedRealtime()
                         if (percent >= 100 || now - lastUiEmitMs >= 80L) {
@@ -140,6 +164,8 @@ class CheckerViewModel : ViewModel() {
                     },
                 )
 
+                val report = applyIgnoreAndDedupe(rawReport, ignores)
+
                 val autoExpand = report.detectors
                     .filter { it.status == FindingStatus.DANGER || it.status == FindingStatus.WARNING }
                     .map { it.id }
@@ -151,6 +177,7 @@ class CheckerViewModel : ViewModel() {
                         progressStage = "Готово",
                         progressPercent = 100,
                         report = report,
+                        dismissedFindingKeys = emptySet(),
                         isCurrentReportSaved = false,
                         canJumpToSourceFile = true,
                         errorMessage = null,
@@ -170,6 +197,42 @@ class CheckerViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    private fun detectPlatformFromFilename(name: String): RulePlatform? {
+        val low = name.lowercase()
+        return when {
+            low.endsWith(".ips") || low.endsWith(".plist") || low.endsWith(".ndjson") || low.contains("sysdiagnose") ->
+                RulePlatform.IOS
+            low.startsWith("bugreport") -> RulePlatform.ANDROID
+            else -> null // scan both Android + iOS rules on generic files
+        }
+    }
+
+    private fun applyIgnoreAndDedupe(report: AnalysisReport, ignores: List<String>): AnalysisReport {
+        val seenLines = mutableSetOf<String>()
+        val cleanedDetectors = report.detectors.map { det ->
+            val filtered = det.evidence.filter { ev ->
+                val text = "${ev.label} ${ev.observed}"
+                val ignored = ignores.any { ig -> ig.isNotBlank() && text.contains(ig, ignoreCase = true) }
+                if (ignored) return@filter false
+                val locKey = "${ev.sourceFile.orEmpty()}:${ev.lineNumber ?: -1L}:${ev.observed.take(60)}"
+                if (det.id == "custom_rules" && locKey in seenLines) {
+                    false
+                } else {
+                    seenLines.add(locKey)
+                    true
+                }
+            }
+            val newStatus = if (filtered.isEmpty() && (det.status == FindingStatus.DANGER || det.status == FindingStatus.WARNING)) {
+                FindingStatus.CLEAN
+            } else {
+                det.status
+            }
+            det.copy(evidence = filtered, status = newStatus)
+        }
+        val newOverall = cleanedDetectors.maxByOrNull { it.status.priority }?.status ?: report.overallStatus
+        return report.copy(detectors = cleanedDetectors, overallStatus = newOverall)
     }
 
     fun openLineViewer(sourceFile: String, lineNumber: Long) {
@@ -233,7 +296,7 @@ class CheckerViewModel : ViewModel() {
     }
 
     fun saveCurrentReport(context: Context, note: String = "") {
-        val current = _uiState.value.report ?: return
+        val current = filteredReportForExport() ?: return
         val updated = current.copy(note = note.trim())
         val appCtx = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
@@ -243,6 +306,7 @@ class CheckerViewModel : ViewModel() {
             _uiState.update {
                 it.copy(
                     report = updated,
+                    dismissedFindingKeys = emptySet(),
                     isCurrentReportSaved = true,
                     savedChecks = all,
                     toastMessage = "Результат сохранён в историю",
@@ -260,6 +324,7 @@ class CheckerViewModel : ViewModel() {
             it.copy(
                 activeTab = AppTab.OVERVIEW,
                 report = report,
+                dismissedFindingKeys = emptySet(),
                 isCurrentReportSaved = true,
                 canJumpToSourceFile = false,
                 selectedFilter = null,
@@ -284,70 +349,96 @@ class CheckerViewModel : ViewModel() {
         }
     }
 
-    fun addCustomRule(
-        context: Context,
-        name: String,
-        pattern: String,
-        isRegex: Boolean,
-        severity: FindingStatus,
-    ) {
-        if (pattern.isBlank()) return
-        val newRule = CustomRule(
-            id = UUID.randomUUID().toString(),
-            name = name.trim().ifEmpty { pattern.trim().take(40) },
-            pattern = pattern.trim(),
-            isRegex = isRegex,
-            caseSensitive = false,
-            severity = severity,
-            enabled = true,
-        )
-        persistRules(context, _uiState.value.customRules + newRule, "Правило добавлено")
-    }
-
-    fun toggleCustomRule(context: Context, ruleId: String) {
-        val updated = _uiState.value.customRules.map {
-            if (it.id == ruleId) it.copy(enabled = !it.enabled) else it
-        }
-        persistRules(context, updated, null)
-    }
-
-    fun deleteCustomRule(context: Context, ruleId: String) {
-        val updated = _uiState.value.customRules.filterNot { it.id == ruleId }
-        persistRules(context, updated, null)
-    }
-
-    fun importRulesFromUri(context: Context, uri: Uri) {
+    fun saveRulesDbText(context: Context, newText: String) {
         val appCtx = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            val imported = runCatching {
-                val text = appCtx.contentResolver.openInputStream(uri)
-                    ?.bufferedReader()
-                    ?.use { it.readText() }
-                    .orEmpty()
-                CustomRulesParser.parse(text)
-            }.getOrDefault(emptyList())
-
-            if (imported.isEmpty()) {
-                _uiState.update { it.copy(toastMessage = "Подходящих правил в файле не найдено") }
-                return@launch
-            }
-            val merged = _uiState.value.customRules + imported
-            CustomRulesStore(appCtx).save(merged)
+            RulesDbStore(appCtx).saveRawText(newText)
+            val parsed = RulesDbParser.parse(newText)
             _uiState.update {
                 it.copy(
-                    customRules = merged,
-                    toastMessage = "Импортировано правил: ${imported.size}",
+                    rulesDbText = newText,
+                    dbRules = parsed.rules,
+                    ignorePatterns = parsed.ignorePatterns,
+                    toastMessage = "База .txt сохранена (${parsed.rules.size} правил)",
                 )
             }
         }
     }
 
-    private fun persistRules(context: Context, rules: List<CustomRule>, toast: String?) {
+    fun addDbRule(
+        context: Context,
+        platform: RulePlatform,
+        severity: FindingStatus,
+        pattern: String,
+        description: String,
+        category: String,
+        isRegex: Boolean,
+    ) {
+        if (pattern.isBlank()) return
+        val updatedText = RulesDbParser.appendRuleToText(
+            existingText = _uiState.value.rulesDbText,
+            platform = platform,
+            severity = severity,
+            pattern = pattern,
+            description = description,
+            category = category,
+            isRegex = isRegex,
+        )
+        saveRulesDbText(context, updatedText)
+    }
+
+    fun importRulesDbFromUri(context: Context, uri: Uri) {
         val appCtx = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            CustomRulesStore(appCtx).save(rules)
-            _uiState.update { it.copy(customRules = rules, toastMessage = toast) }
+            val text = runCatching {
+                appCtx.contentResolver.openInputStream(uri)
+                    ?.bufferedReader()
+                    ?.use { it.readText() }
+                    .orEmpty()
+            }.getOrDefault("")
+
+            if (text.isBlank()) {
+                _uiState.update { it.copy(toastMessage = "Файл пустой или не читается") }
+                return@launch
+            }
+            val parsed = RulesDbParser.parse(text)
+            if (parsed.rules.isEmpty() && parsed.ignorePatterns.isEmpty()) {
+                _uiState.update { it.copy(toastMessage = "Подходящих правил в файле не найдено") }
+                return@launch
+            }
+            RulesDbStore(appCtx).saveRawText(text)
+            _uiState.update {
+                it.copy(
+                    rulesDbText = text,
+                    dbRules = parsed.rules,
+                    ignorePatterns = parsed.ignorePatterns,
+                    toastMessage = "Загружена база: ${parsed.rules.size} правил",
+                )
+            }
         }
+    }
+
+    fun resetRulesDbToDefault(context: Context) {
+        val appCtx = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            val raw = RulesDbStore(appCtx).resetToDefault()
+            val parsed = RulesDbParser.parse(raw)
+            _uiState.update {
+                it.copy(
+                    rulesDbText = raw,
+                    dbRules = parsed.rules,
+                    ignorePatterns = parsed.ignorePatterns,
+                    toastMessage = "База сброшена к стандартной (${parsed.rules.size} правил)",
+                )
+            }
+        }
+    }
+
+    fun exportRulesDbFile(context: Context): File {
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val outFile = File(exportDir, "rules_db.txt")
+        outFile.writeText(_uiState.value.rulesDbText)
+        return outFile
     }
 
     fun selectFilter(status: FindingStatus?) {
@@ -365,8 +456,25 @@ class CheckerViewModel : ViewModel() {
         }
     }
 
-    fun exportReportFile(context: Context, format: ExportFormat): File? {
+    private fun filteredReportForExport(): AnalysisReport? {
         val report = _uiState.value.report ?: return null
+        val dismissed = _uiState.value.dismissedFindingKeys
+        if (dismissed.isEmpty()) return report
+        val nextDetectors = report.detectors.map { det ->
+            val kept = det.evidence.filterNot { findingDismissKey(it) in dismissed }
+            val nextStatus = if (kept.isEmpty() && (det.status == FindingStatus.DANGER || det.status == FindingStatus.WARNING)) {
+                FindingStatus.CLEAN
+            } else {
+                det.status
+            }
+            det.copy(evidence = kept, status = nextStatus)
+        }
+        val nextOverall = nextDetectors.maxByOrNull { it.status.priority }?.status ?: FindingStatus.CLEAN
+        return report.copy(detectors = nextDetectors, overallStatus = nextOverall)
+    }
+
+    fun exportReportFile(context: Context, format: ExportFormat): File? {
+        val report = filteredReportForExport() ?: return null
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safeBase = report.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val outFile = File(exportDir, "report_${safeBase}.${format.ext}")

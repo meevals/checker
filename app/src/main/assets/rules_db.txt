@@ -1,0 +1,192 @@
+# ============================================================
+# База сигнатур (редактируемый .txt)
+#
+# Секции:
+#   [ANDROID:CRITICAL]  — критичные находки Android (красная точка)
+#   [ANDROID:WARNING]   — предупреждения Android (жёлтая точка)
+#   [IOS:CRITICAL]      — критичные находки iOS (красная точка)
+#   [IOS:WARNING]       — предупреждения iOS (жёлтая точка)
+#   [IGNORE]            — строки-исключения (игнорируются при поиске)
+#
+# Формат строки:
+#   паттерн | Описание | Категория
+#   regex:выражение | Описание | Категория
+#
+# Строки, начинающиеся с #, считаются комментариями.
+# ============================================================
+
+[ANDROID:CRITICAL]
+# --- Runtime, демоны, Zygisk, SUSFS ---
+/data/adb/rezygisk/ | Активные сокеты и файлы ReZygisk | Runtime
+/data/adb/zygisksu/ | Служебные файлы Zygisk-Next (znctx, modules_info) | Runtime
+/data/adb/modules/ | Установленные модули Magisk / KernelSU / APatch | Runtime
+/data/adb/ksud | Демон KernelSU (ksud) | Runtime
+.zn_cleanup.sh | Скрипт автоочистки Zygisk-Next | Runtime
+libzn_loader.so | Загрузчик Zygisk-Next v1.5.3 | Runtime
+libzygisk.so | Библиотека Zygisk | Runtime
+machikado.arm64 | Компонент Zygisk-Next (arm64) | Runtime
+machikado.arm | Компонент Zygisk-Next (arm) | Runtime
+unshare_lock_file | Кастомный SELinux-тип Zygisk-Next | Runtime
+zygiskd64 | Активный демон Zygisk (64-bit) | Runtime
+zn-daemon64 | Активный демон ZygiskNext | Runtime
+neozygisk | Активный инжектор NeoZygisk | Runtime
+zygisk_assistant | Модуль скрытия Zygisk Assistant | Runtime
+org.lsposed.lspd.Main | Активный процесс LSPosed | Runtime
+ksu_susfs | Ядро с патчем скрытия SUSFS | Runtime
+susfs4ksu | Модуль SUSFS4KSU | Runtime
+KernelSU: susfs | Лог ядра KernelSU с SUSFS | Runtime
+nohello | Модуль скрытия Zygisk (NoHello) | Скрытие
+shamiko | Модуль скрытия Magisk (Shamiko) | Скрытие
+mountify | Модуль маскировки маунтов (Mountify) | Скрытие
+meta_overlayfs | Модуль подмены оверлея (Meta-OverlayFS) | Скрытие
+bindhosts | Модуль подмены hosts (Bindhosts) | Скрытие
+trickystore | Модуль спуфа keybox (TrickyStore) | Скрытие
+tricky_addon | Дополнение TrickyStore Addon | Скрытие
+teesimulator | Модуль спуфа аттестации (TEESimulator) | Скрытие
+integrity_box | Модуль обхода Integrity (IntegrityBox) | Скрытие
+yurikey | Модуль спуфа keybox (YuriKeybox) | Скрытие
+playintegrityfix | Модуль обхода Play Integrity | Скрытие
+autopif | PlayIntegrityFork (AutoPIF) | Скрытие
+brene | Модуль скрытия BRENE | Скрытие
+copg-vd | Модуль скрытия COPG-VD | Скрытие
+
+# --- Root-менеджеры, Temp-Root и модули скрытия ---
+com.topjohnwu.magisk | Magisk Manager | Root
+io.github.vvb2060.magisk | Magisk Alpha | Root
+io.github.huskydg.magisk | Kitsune Mask (Magisk Delta) | Root
+me.weishu.kernelsu | KernelSU Manager | Root
+com.rifsxd.ksunext | KernelSU Next | Root
+com.kernelsu.next | KernelSU Next | Root
+com.twj.wksu | Wild KernelSU | Root
+io.github.a13e300.mksu | MKSU (KernelSU fork) | Root
+com.sukisu.ultra | SukiSU Ultra | Root
+com.sukisu.ultra.magica | SukiSU Ultra (Magica) | Root
+com.resukisu.resukisu | ReSukiSU / BakaSU | Root
+me.bmax.apatch | APatch Manager | Root
+me.bmax.apatch.mod | APatch Mod | Root
+io.github.a13e300.ksuwebui | KSU WebUI Standalone | Root
+com.dergoogler.mmrl | MMRL (менеджер root-модулей) | Root
+com.shark.kty | Shark Temp-Root (временный root без разблокировки BL) | Temp-Root
+com.ghostlock.app | GhostLock (временный root без разблокировки BL) | Temp-Root
+org.lsposed.manager | LSPosed Manager | Xposed
+org.lsposed.lspatch | LSPatch (Xposed-патчинг APK без root) | Xposed
+io.github.lsposed.disableflagsecure | Disable FLAG_SECURE (LSPosed) | Xposed
+io.github.mhmrdd.libxposed.ps.passit | LibXposed PassIt | Xposed
+com.tsng.hidemyapplist | Hide My Applist (HMA) | Скрытие
+org.frknkrc44.hma_oss | Hide My Applist OSS | Скрытие
+es.chiteroman.bootloaderspoofer | Bootloader Spoofer | Скрытие
+ru.blays.bootloaderspoofer | Bootloader Spoofer (Blays) | Скрытие
+com.reveny.vbmetafix.service | VBMeta Fix | Скрытие
+com.reveny.lunadetector.bypass | LunaDetector Bypass | Скрытие
+com.meowna.keybox | Keybox / System Props Spoofer | Скрытие
+top.canyie.settingsfirewall | Settings Firewall (скрытие приложений) | Скрытие
+ml.pyshivam.imeimasker | IMEI Masker / Spoofer | Скрытие
+io.mesalabs.knoxpatch | KnoxPatch Spoofer | Скрытие
+com.jhc.detach | Zygisk Detach | Скрытие
+io.github.a13e300.fusefixer | FuseFixer (StethoX) | Скрытие
+rikka.sui | Rikka Sui (root-интерфейс) | Root
+xzr.hkf | Horizon Kernel Flasher | Ядро
+
+# --- Лоадеры, инжекторы и патчеры ---
+com.goosecheats.launcher | Сторонний лоадер (GooseCheats) | Лоадеры
+com.planula.loader | Сторонний лоадер (Planula) | Лоадеры
+data/data/tv.pluto.android/files | Скрытый каталог файлов лоадера | Лоадеры
+com.hikitoku.aquantium | Сторонний лоадер (Aquantium) | Лоадеры
+com.android.empasisloader | Сторонний лоадер (Empasis) | Лоадеры
+com.wergity.elysiumcrack | Сторонний патч / кряк (Elysium) | Лоадеры
+com.ildar.pidoras | Сторонний мод-пакет | Лоадеры
+com.impulse.loader | Сторонний лоадер (Impulse) | Лоадеры
+com.anarchy.cc | Сторонний лоадер (Anarchy) | Лоадеры
+com.flux.new | Сторонний мод (Flux) | Лоадеры
+polarmods.patcher | Патчер (PolarMods) | Лоадеры
+frida-server | Frida Server (динамический инжект) | Инжект
+frida-gadget | Frida Gadget (динамический инжект) | Инжект
+gum-js-loop | Поток Frida GumJS | Инжект
+com.gameguardian | GameGuardian (редактор памяти) | Инжект
+catch_.me_.if_.you_.can | GameGuardian (переименованный пакет) | Инжект
+com.chelpus.lackypatch | Lucky Patcher | Патчеры
+
+[ANDROID:WARNING]
+# --- Виртуальные пространства и клонеры ---
+com.pengyou.cloneapp | CloneApp (виртуальное пространство / скрытый калькулятор) | Виртуалки
+com.bly.dkplat | Multi Parallel (виртуальное пространство) | Виртуалки
+com.excelliance.dualaid | DualAid (клонер приложений) | Виртуалки
+com.f1player | F1 VM (виртуальная машина) | Виртуалки
+com.lody.virtual | VirtualApp (виртуальное пространство) | Виртуалки
+io.virtualapp | VirtualApp (виртуальное пространство) | Виртуалки
+io.va.exposed | VirtualXposed | Виртуалки
+com.lbe.parallel.intl | Parallel Space | Виртуалки
+com.parallel.space.lite | Parallel Space Lite | Виртуалки
+com.parallel.space.pro | Parallel Space Pro | Виртуалки
+com.ludashi.dualspace | DualSpace | Виртуалки
+com.vmos.pro | VMOS Pro (виртуальная машина) | Виртуалки
+com.vphonegaga.titan | VPhoneGaGa (виртуальная машина) | Виртуалки
+com.x8zs.sandbox | X8 Sandbox (песочница) | Виртуалки
+twoyi | TwoYi (виртуальная машина) | Виртуалки
+
+# --- Инструменты, редакторы APK, ADB и ввод ---
+bin.mt.plus | MT Manager (модификация APK/smali) | Инструменты
+com.np.manager | NP Manager (модификация APK/DEX) | Инструменты
+ru.maximoff.apktool | APKTool M (декомпиляция APK) | Инструменты
+moe.shizuku.privileged.api | Shizuku (привилегированный ADB-мост) | Инструменты
+com.termux | Termux (Linux-терминал) | Инструменты
+io.github.sds100.keymapper | KeyMapper (макросы / переназначение ввода) | Ввод
+autoclicker | Автокликер | Ввод
+crosshair | Оверлейный прицел | Оверлеи
+rustdesk | RustDesk (удалённое управление) | Удалёнка
+teamviewer | TeamViewer (удалённое управление) | Удалёнка
+flar2.exkernelmanager | EX Kernel Manager | Ядро
+com.github.capntrips.kernelflashe | Kernel Flasher | Ядро
+io.github.a13e300.tools.stethox | StethoX (дебаг приложений) | Инструменты
+hyde.android.launcher3 | Hyde Launcher (скрытый лаунчер) | Инструменты
+me.piebridge.brevent | Brevent (запуск shell-скриптов) | Инструменты
+com.draco.ladb | LADB (локальный ADB) | Инструменты
+in.sunilpaulmathew.ashell | aShell (ADB через Shizuku) | Инструменты
+com.ddm.qute | Qute (локальный shell/ADB) | Инструменты
+com.rezone.gvortex | GVortex (гейм-бустер с ADB) | Инструменты
+com.pipidistrtop.hzunlocker | HzUnlocker (анлокер FPS / герцовки) | Инструменты
+io.github.samolego.canta | Canta (удаление системных APK через Shizuku) | Инструменты
+com.netvor.settings.database.editor | SetEdit (редактор системных настроек) | Инструменты
+io.github.muntashirakon.setedit | SetEdit OSS (редактор системных настроек) | Инструменты
+
+[IOS:CRITICAL]
+# --- Jailbreak, инжекторы и редакторы памяти (sysdiagnose / .ips / Analytics) ---
+com.opa334.Dopamine | Dopamine (Rootless Jailbreak) | Jailbreak
+palera1n | Palera1n Jailbreak | Jailbreak
+com.opa334.TrollStore | TrollStore (установка неподписанных IPA) | TrollStore
+CydiaSubstrate | Cydia Substrate (инжектор твиков) | Инжект iOS
+libellekit.dylib | ElleKit (инжектор твиков iOS 15-18) | Инжект iOS
+ElleKit | ElleKit Framework | Инжект iOS
+Substitute | Substitute (инжектор твиков) | Инжект iOS
+org.coolstar.sileo | Sileo (менеджер пакетов Jailbreak) | Jailbreak
+xyz.willy.zebra | Zebra (менеджер пакетов Jailbreak) | Jailbreak
+com.opa334.choicy | Choicy (управление инжектом твиков) | Скрытие iOS
+vnodebypass | vnodebypass (скрытие Jailbreak) | Скрытие iOS
+iGameGod | iGameGod (редактор памяти / спидхак) | Читы iOS
+H5GG | H5GG (инжектор памяти iOS) | Читы iOS
+DLGMemor | DLGMemor (редактор памяти iOS) | Читы iOS
+FridaGadget | FridaGadget (динамический инжект iOS) | Инжект iOS
+
+[IOS:WARNING]
+# --- Подписчики IPA и утилиты (sideload) ---
+ESign | ESign (установка переподписанных IPA) | Sideload iOS
+Scarlet | Scarlet (установка переподписанных IPA) | Sideload iOS
+Feather | Feather (подписчик IPA) | Sideload iOS
+GBox | GBox (подписчик IPA) | Sideload iOS
+KSign | KSign (подписчик IPA) | Sideload iOS
+FlekSt0re | FlekSt0re (установка сторонних IPA) | Sideload iOS
+AltStore | AltStore (установка сторонних IPA) | Sideload iOS
+SideStore | SideStore (установка сторонних IPA) | Sideload iOS
+Sideloadly | Sideloadly (установка IPA с ПК) | Sideload iOS
+com.tigisoftware.Filza | Filza File Manager | Утилиты iOS
+
+[IGNORE]
+# Строки-исключения (пропускаются сканером)
+queriesPackages=
+sAllowedList:
+com.eltavine.duckdetector
+io.github.vvb2060.mahoshojo
+com.reveny.nativecheck
+icu.nullptr.applistdetector
+com.tsng.applistdetector
+Wild_Detector
