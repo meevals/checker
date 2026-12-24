@@ -8,6 +8,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.meevals.checker.core.bridge.BugreportAnalyzerBridge
+import dev.meevals.checker.core.evidence.CustomRule
 import dev.meevals.checker.core.evidence.EvidenceItem
 import dev.meevals.checker.core.evidence.FileLine
 import dev.meevals.checker.core.evidence.FindingStatus
@@ -62,6 +63,7 @@ data class CheckerUiState(
     val dbRules: List<DbRuleEntry> = emptyList(),
     val ignorePatterns: List<String> = emptyList(),
     val scanPlatformFilter: RulePlatform? = null, // null = Auto (Android + iOS)
+    val deepUnifiedLogs: Boolean = true,
     val savedChecks: List<AnalysisReport> = emptyList(),
     val miniDbText: String = "",
     val lineViewer: LineViewerState? = null,
@@ -109,6 +111,10 @@ class CheckerViewModel : ViewModel() {
         _uiState.update { it.copy(scanPlatformFilter = platform) }
     }
 
+    fun setDeepUnifiedLogs(enabled: Boolean) {
+        _uiState.update { it.copy(deepUnifiedLogs = enabled) }
+    }
+
     fun clearToast() {
         _uiState.update { it.copy(toastMessage = null) }
     }
@@ -147,7 +153,19 @@ class CheckerViewModel : ViewModel() {
                 var lastUiEmitMs = 0L
                 val st = _uiState.value
                 val autoPlatform = st.scanPlatformFilter ?: detectPlatformFromFilename(displayName)
-                val activeRules = RulesDbParser.toCustomRules(st.dbRules, autoPlatform)
+                val baseRules = RulesDbParser.toCustomRules(st.dbRules, autoPlatform)
+                val activeRules = if (st.deepUnifiedLogs) {
+                    baseRules + CustomRule(
+                        id = "deep_unified_logs_sentinel",
+                        name = "deep_unified_logs",
+                        pattern = "__DEEP_UNIFIED_LOGS__",
+                        isRegex = false,
+                        caseSensitive = true,
+                        severity = FindingStatus.CLEAN,
+                    )
+                } else {
+                    baseRules
+                }
                 val ignores = st.ignorePatterns
 
                 val rawReport = BugreportAnalyzerBridge.analyze(

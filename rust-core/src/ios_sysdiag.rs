@@ -1,10 +1,13 @@
-use std::collections::{HashMap, HashSet};
-use std::fs::File;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use flate2::read::GzDecoder;
+use macos_unifiedlogs::filesystem::LogarchiveProvider;
+use macos_unifiedlogs::logarchive::{visit_provider_with_options, StringLoading, VisitOptions};
 use tar::Archive;
 
 use crate::detectors::custom_rules::CompiledRule;
@@ -15,6 +18,16 @@ use crate::{AnalysisReport, DeviceIdentity};
 
 const IO_BUF_SIZE: usize = 256 * 1024;
 const MAX_SINGLE_TEXT_ENTRY: u64 = 32 * 1024 * 1024;
+const MAX_LOGARCHIVE_EXTRACT_BYTES: u64 = 450 * 1024 * 1024;
+const DEEP_SCAN_SENTINEL: &str = "__DEEP_UNIFIED_LOGS__";
+
+/// RAII temp directory cleanup guard for extracted `system_logs.logarchive`.
+struct TempDirGuard(PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Fast check (<5 ms) whether a `.tar.gz` file is an Apple iOS `sysdiagnose` archive.
 pub fn is_ios_sysdiagnose_tar_gz(path: &Path) -> bool {
@@ -48,7 +61,7 @@ pub fn is_ios_sysdiagnose_tar_gz(path: &Path) -> bool {
 }
 
 /// Read a window of lines `[target_line - radius ..= target_line + radius]` from a `.tar.gz`
-/// using PAX-aware `tar::Archive` (works cleanly with iOS `sysdiagnose` long paths).
+/// using PAX-aware `tar::Archive`.
 pub fn read_tar_gz_lines_window(
     path: &Path,
     entry_name: &str,
@@ -111,9 +124,24 @@ struct IosPassport {
     kernel: Option<String>,
     dev_mode: Option<bool>,
     dump_timestamp: Option<String>,
+    factory_reset_ts: Option<String>,
+    earliest_lockdown_ts: Option<String>,
+    ota_update_ts: Option<String>,
 }
 
-/// Single-pass streaming analyzer for Apple iOS / iPadOS `sysdiagnose` `.tar.gz` archives.
+#[derive(Default)]
+struct UnifiedLogSummary {
+    entries_scanned: u64,
+    icloud_active: bool,
+    icloud_devices: BTreeSet<String>,
+    emails: BTreeSet<String>,
+    telegram_hits: BTreeSet<String>,
+    dev_mode_enabled: bool,
+    dev_mode_snippet: Option<String>,
+}
+
+/// Single-pass streaming analyzer for Apple iOS / iPadOS `sysdiagnose` `.tar.gz` archives,
+/// with optional deep `.tracev3` Unified Logs decoding via `macos-unifiedlogs`.
 pub fn analyze_ios_sysdiagnose<P>(
     path: &Path,
     compiled_rules: &[CompiledRule],
@@ -126,7 +154,15 @@ where
     let meta = std::fs::metadata(path)?;
     let file_size = meta.len();
 
-    on_progress("Открытие iOS sysdiagnose", 5);
+    let deep_unified_logs = compiled_rules
+        .iter()
+        .any(|r| r.rule.pattern == DEEP_SCAN_SENTINEL);
+    let active_rules: Vec<&CompiledRule> = compiled_rules
+        .iter()
+        .filter(|r| r.rule.pattern != DEEP_SCAN_SENTINEL)
+        .collect();
+
+    on_progress("Открытие iOS sysdiagnose", 4);
 
     let file = File::open(path)?;
     let gz = GzDecoder::new(BufReader::with_capacity(IO_BUF_SIZE, file));
@@ -136,19 +172,35 @@ where
     let mut total_lines: u64 = 0;
     let mut warnings: Vec<String> = Vec::new();
 
-    // Findings buckets
     let mut root_proc_evidence: Vec<EvidenceItem> = Vec::new();
     let mut dev_lockdown_evidence: Vec<EvidenceItem> = Vec::new();
     let mut timeline_evidence: Vec<EvidenceItem> = Vec::new();
     let mut timeline_seen: HashSet<String> = HashSet::new();
 
-    // Rule hits deduplicated by rule_id (max 1 hit per rule, keeping highest-priority source)
     let mut rule_hits: HashMap<String, (u8, EvidenceItem, FindingStatus)> = HashMap::new();
     let mut lockdown_clients_seen: HashSet<String> = HashSet::new();
     let mut root_procs_seen: HashSet<String> = HashSet::new();
 
+    // Optional temp staging dir for `system_logs.logarchive` when deep `.tracev3` scan is enabled
+    let temp_guard = if deep_unified_logs {
+        let dir = std::env::temp_dir().join(format!(
+            "ios_ula_{}_{}",
+            std::process::id(),
+            started.elapsed().as_nanos()
+        ));
+        if fs::create_dir_all(&dir).is_ok() {
+            Some(TempDirGuard(dir))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut extracted_logarchive_bytes: u64 = 0;
+    let mut has_tracev3 = false;
+
     let mut entries_seen: u32 = 0;
-    let mut last_pct: u8 = 5;
+    let mut last_pct: u8 = 4;
 
     let entries = ar.entries()?;
     for entry_res in entries {
@@ -161,7 +213,8 @@ where
         };
         entries_seen += 1;
         if entries_seen % 40 == 0 {
-            let pct = (10 + (entries_seen / 12).min(76)) as u8;
+            let max_p = if deep_unified_logs { 55 } else { 86 };
+            let pct = (8 + (entries_seen / 14).min(max_p - 8)) as u8;
             if pct > last_pct {
                 last_pct = pct;
                 on_progress("Потоковый разбор iOS sysdiagnose", pct);
@@ -172,7 +225,7 @@ where
             continue;
         }
         let size = entry.size();
-        if size == 0 || size > MAX_SINGLE_TEXT_ENTRY {
+        if size == 0 {
             continue;
         }
 
@@ -182,55 +235,93 @@ where
         };
         let norm = full_path.trim_start_matches("./").trim_start_matches('/');
         let file_name = norm.rsplit('/').next().unwrap_or(norm);
-        // Skip macOS AppleDouble metadata files
         if file_name.starts_with("._") {
             continue;
         }
 
-        // Capture dump timestamp from root folder name `sysdiagnose_2025.02.04_20-05-49...`
         if passport.dump_timestamp.is_none() {
             if let Some(ts) = extract_sysdiag_folder_timestamp(norm) {
                 passport.dump_timestamp = Some(ts);
             }
         }
 
-        // 1. Passport files
+        // Capture OTA update date from filename `OTAUpdate-2022-10-10-21-44-43.ips`
+        if passport.ota_update_ts.is_none() && file_name.starts_with("OTAUpdate-202") && file_name.len() >= 20 {
+            passport.ota_update_ts = Some(file_name[10..20].to_string());
+        }
+
+        // Stage `system_logs.logarchive/` support + tracev3 files when deep scan is enabled
+        if let Some(ref guard) = temp_guard {
+            if let Some(idx) = norm.find("system_logs.logarchive/") {
+                let rel_in_la = &norm[idx + "system_logs.logarchive/".len()..];
+                let want_la = rel_in_la == "Info.plist"
+                    || rel_in_la.starts_with("timesync/")
+                    || rel_in_la.starts_with("dsc/")
+                    || rel_in_la.starts_with("UUIDText/")
+                    || (rel_in_la.starts_with("Persist/") && rel_in_la.ends_with(".tracev3"))
+                    || (rel_in_la.starts_with("Special/") && rel_in_la.ends_with(".tracev3"));
+                if want_la && extracted_logarchive_bytes + size <= MAX_LOGARCHIVE_EXTRACT_BYTES {
+                    let dest = guard.0.join(rel_in_la);
+                    if let Some(parent) = dest.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if let Ok(mut out_f) = File::create(&dest) {
+                        if std::io::copy(&mut entry, &mut out_f).is_ok() {
+                            extracted_logarchive_bytes += size;
+                            if rel_in_la.ends_with(".tracev3") {
+                                has_tracev3 = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+
+        if size > MAX_SINGLE_TEXT_ENTRY {
+            continue;
+        }
+
+        // 1. Passport files (UTF-8 lossy so binary bytes in IODeviceTree NEVER abort read!)
         if norm.ends_with("ioreg/IODeviceTree.txt") {
-            let mut buf = String::new();
-            let _ = (&mut entry).take(256 * 1024).read_to_string(&mut buf);
-            parse_iodevicetree(&buf, &mut passport);
-            total_lines += buf.lines().count() as u64;
+            let mut raw = Vec::with_capacity(size.min(1024 * 1024) as usize);
+            let _ = (&mut entry).take(1024 * 1024).read_to_end(&mut raw);
+            let txt = String::from_utf8_lossy(&raw);
+            parse_iodevicetree(&txt, &mut passport);
+            total_lines += txt.lines().count() as u64;
             continue;
         }
         if norm.ends_with("logs/SystemVersion/SystemVersion.plist") {
-            let mut buf = String::new();
-            let _ = (&mut entry).take(64 * 1024).read_to_string(&mut buf);
-            parse_system_version_plist(&buf, &mut passport);
-            total_lines += buf.lines().count() as u64;
+            let mut raw = Vec::new();
+            let _ = (&mut entry).take(64 * 1024).read_to_end(&mut raw);
+            let txt = String::from_utf8_lossy(&raw);
+            parse_system_version_plist(&txt, &mut passport);
+            total_lines += txt.lines().count() as u64;
             continue;
         }
         if norm.ends_with("/sysctl.txt") || norm == "sysctl.txt" {
             let mut reader = BufReader::with_capacity(64 * 1024, entry);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            let mut buf = Vec::with_capacity(1024);
+            while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
                 total_lines += 1;
+                let line = String::from_utf8_lossy(&buf);
                 if let Some(val) = line.strip_prefix("kern.version:") {
                     passport.kernel = Some(truncate_snippet(val.trim(), 160));
                 }
-                line.clear();
+                buf.clear();
             }
             continue;
         }
         if norm.ends_with("/swcutil_show.txt") || norm == "swcutil_show.txt" {
             let mut reader = BufReader::with_capacity(32 * 1024, entry);
-            let mut line = String::new();
+            let mut buf = Vec::with_capacity(512);
             for _ in 0..40 {
-                line.clear();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                buf.clear();
+                if reader.read_until(b'\n', &mut buf).unwrap_or(0) == 0 {
                     break;
                 }
                 total_lines += 1;
-                let low = line.to_ascii_lowercase();
+                let low = String::from_utf8_lossy(&buf).to_ascii_lowercase();
                 if low.contains("developer mode:") {
                     if low.contains("yes") || low.contains("true") || low.contains("enabled") {
                         passport.dev_mode = Some(true);
@@ -242,7 +333,7 @@ where
             continue;
         }
 
-        // 2. Targeted high-signal forensic text files ONLY (zero binary false positives!)
+        // 2. Targeted high-signal forensic text files ONLY
         let source_kind = classify_ios_target(norm);
         if source_kind == IosTarget::Ignore {
             continue;
@@ -269,7 +360,6 @@ where
             }
             let line = String::from_utf8_lossy(&raw_buf);
 
-            // Specialized structured extractors per source
             match source_kind {
                 IosTarget::Ps => {
                     check_ps_root_app(
@@ -290,6 +380,7 @@ where
                     );
                 }
                 IosTarget::MobileLockdown => {
+                    check_lockdown_first_boot(&line, &mut passport);
                     check_lockdown_sideloader(
                         &line,
                         norm,
@@ -301,11 +392,9 @@ where
                 _ => {}
             }
 
-            // Evaluate compiled iOS rules (word/context safe)
-            if !compiled_rules.is_empty() {
+            if !active_rules.is_empty() {
                 let line_lower = line.to_ascii_lowercase();
-                for rule in compiled_rules {
-                    // Skip if we already have a hit of equal or higher priority for this rule
+                for rule in &active_rules {
                     if let Some((existing_prio, _, _)) = rule_hits.get(&rule.rule.id) {
                         if *existing_prio >= priority {
                             continue;
@@ -335,12 +424,25 @@ where
         }
     }
 
+    // 3. Optional deep `.tracev3` Unified Logs scan via `macos-unifiedlogs`
+    let mut ula_summary = UnifiedLogSummary::default();
+    if let (Some(ref guard), true) = (&temp_guard, has_tracev3) {
+        on_progress("Глубокий скан UnifiedLogs (.tracev3)", 65);
+        scan_unified_logs(
+            &guard.0,
+            &active_rules,
+            &mut rule_hits,
+            &mut ula_summary,
+        );
+        total_lines += ula_summary.entries_scanned;
+    }
+
     on_progress("Формирование iOS-отчёта", 92);
 
     let mut detectors: Vec<DetectorResult> = Vec::new();
 
-    // 1. Custom / Rules DB matches (primary iOS findings)
-    if !compiled_rules.is_empty() {
+    // 1. Custom / Rules DB matches
+    if !active_rules.is_empty() {
         let mut status = FindingStatus::Clean;
         let mut evidence: Vec<EvidenceItem> = Vec::new();
         let mut sorted: Vec<_> = rule_hits.into_values().collect();
@@ -356,18 +458,22 @@ where
             title: "База сигнатур iOS".into(),
             status,
             summary: if evidence.is_empty() {
-                format!("Проверено {} правил iOS; совпадений нет", compiled_rules.len())
+                format!("Проверено {} правил iOS; совпадений нет", active_rules.len())
             } else {
                 format!("Найдено {} совпадений по базе iOS", evidence.len())
             },
             evidence,
-            visibility_limitations:
+            visibility_limitations: if deep_unified_logs {
+                "Проверены структурированные логи sysdiagnose и потоковый разбор UnifiedLogs (.tracev3)."
+                    .into()
+            } else {
                 "Проверены MobileInstallation, MobileContainerManager, MobileLockdown, CrashReporter, ps.txt, RunningBoard и индекс UnifiedLogs."
-                    .into(),
+                    .into()
+            },
         });
     }
 
-    // 2. Root-privileged user apps in ps.txt (like UIcache -hud running as root)
+    // 2. Root-privileged user apps in ps.txt
     detectors.push(DetectorResult {
         id: "ios_root_processes".into(),
         title: "Приложения с правами root (ps.txt)".into(),
@@ -388,13 +494,17 @@ where
         visibility_limitations: "Анализируется снимок процессов ps.txt на момент снятия sysdiagnose.".into(),
     });
 
-    // 3. Developer Mode & PC Sideloaders (lockdownd.log + swcutil_show.txt)
-    if passport.dev_mode == Some(true) {
+    // 3. Developer Mode & PC Sideloaders
+    if passport.dev_mode == Some(true) || ula_summary.dev_mode_enabled {
+        let obs = ula_summary
+            .dev_mode_snippet
+            .clone()
+            .unwrap_or_else(|| "Developer Mode: yes".into());
         dev_lockdown_evidence.insert(
             0,
             EvidenceItem::new(
                 "Режим разработчика включён (Developer Mode)",
-                "Developer Mode: yes",
+                obs,
                 "На устройстве активен режим разработчика (разрешён запуск подписанных/сторонних IPA и отладка).",
             )
             .with_file_line("swcutil_show.txt", 6)
@@ -421,10 +531,10 @@ where
             )
         },
         evidence: dev_lockdown_evidence,
-        visibility_limitations: "Источники: swcutil_show.txt и logs/MobileLockdown/lockdownd.log.".into(),
+        visibility_limitations: "Источники: swcutil_show.txt, lockdownd.log и UnifiedLogs (.tracev3).".into(),
     });
 
-    // 4. Clean Install / Uninstall Timeline (filtered from Apple system apps)
+    // 4. Clean Install / Uninstall Timeline
     detectors.push(DetectorResult {
         id: "ios_install_timeline".into(),
         title: "Хронология установок и удалений".into(),
@@ -437,7 +547,104 @@ where
         visibility_limitations: "Источник: logs/MobileInstallation/mobile_installation.log.*".into(),
     });
 
-    // Fill fallback dump timestamp where missing
+    // 5. Device Accounts, iCloud Linked Devices, Telegram & Factory Reset / First Boot
+    {
+        let mut acc_evidence: Vec<EvidenceItem> = Vec::new();
+        if let Some(ref reset_ts) = passport.factory_reset_ts {
+            let ota = passport
+                .ota_update_ts
+                .as_deref()
+                .map(|o| format!(" · OTA: {o}"))
+                .unwrap_or_default();
+            acc_evidence.push(EvidenceItem::new(
+                "Сброс / Первый запуск",
+                format!("{reset_ts}{ota}"),
+                "Точная дата первой инициализации после сброса до заводских (data_ark.plist / pair_records в lockdownd.log).",
+            ));
+        } else if let Some(ref earliest) = passport.earliest_lockdown_ts {
+            acc_evidence.push(EvidenceItem::new(
+                "Первый зафиксированный запуск",
+                earliest.clone(),
+                "Самая ранняя запись запуска lockdownd.log на устройстве.",
+            ));
+        }
+
+        if deep_unified_logs {
+            let icloud_status = if ula_summary.icloud_active || !ula_summary.icloud_devices.is_empty() {
+                "Привязан (активные события iCloud / IDS / Rapport)"
+            } else {
+                "Нет активных событий в .tracev3 (или скрыто <private>)"
+            };
+            let linked = if ula_summary.icloud_devices.is_empty() {
+                "Привязанные устройства не засвечены в открытом виде".to_string()
+            } else {
+                format!(
+                    "Устройства в связке ({}): {}",
+                    ula_summary.icloud_devices.len(),
+                    ula_summary
+                        .icloud_devices
+                        .iter()
+                        .take(12)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            acc_evidence.push(EvidenceItem::new(
+                "iCloud и привязанные устройства",
+                format!("{icloud_status} · {linked}"),
+                format!(
+                    "Извлечено из UnifiedLogs (.tracev3, просканировано {} записей).",
+                    ula_summary.entries_scanned
+                ),
+            ));
+        }
+
+        if !ula_summary.emails.is_empty() {
+            acc_evidence.push(EvidenceItem::new(
+                format!("Почты / Apple ID ({})", ula_summary.emails.len()),
+                ula_summary.emails.iter().cloned().collect::<Vec<_>>().join(", "),
+                "Уникальные незамаскированные email из логов устройства.",
+            ));
+        }
+        if !ula_summary.telegram_hits.is_empty() {
+            acc_evidence.push(EvidenceItem::new(
+                format!("Telegram ({})", ula_summary.telegram_hits.len()),
+                ula_summary.telegram_hits.iter().cloned().collect::<Vec<_>>().join(", "),
+                "Уникальные упоминания / ID Telegram в логах.",
+            ));
+        }
+
+        let total_unique = ula_summary.emails.len() + ula_summary.telegram_hits.len();
+        acc_evidence.push(EvidenceItem::new(
+            format!("Всего уникальных аккаунтов в логах: {total_unique}"),
+            if total_unique == 0 {
+                "На iOS личные поля аккаунтов Apple маскирует как <private>".into()
+            } else {
+                format!("Почт: {}, Telegram: {}", ula_summary.emails.len(), ula_summary.telegram_hits.len())
+            },
+            "Суммарное количество уникальных аккаунтов без повторений.",
+        ));
+
+        detectors.push(DetectorResult {
+            id: "device_accounts".into(),
+            title: "Аккаунты, iCloud и первый запуск".into(),
+            status: FindingStatus::Clean,
+            summary: format!(
+                "Сброс/1-й запуск: {} · iCloud устройств: {}",
+                passport
+                    .factory_reset_ts
+                    .as_deref()
+                    .or(passport.earliest_lockdown_ts.as_deref())
+                    .unwrap_or("не определено"),
+                ula_summary.icloud_devices.len()
+            ),
+            evidence: acc_evidence,
+            visibility_limitations: "Источники: lockdownd.log, OTAUpdateLogs и UnifiedLogs (.tracev3).".into(),
+        });
+    }
+
+    // Fill fallback dump timestamp
     if let Some(ref dump_ts) = passport.dump_timestamp {
         let fallback = format!("Дамп: {dump_ts}");
         for det in &mut detectors {
@@ -495,7 +702,11 @@ where
     on_progress("Готово", 100);
 
     Ok(AnalysisReport {
-        input_format: "iOS sysdiagnose (TAR.GZ)".into(),
+        input_format: if deep_unified_logs {
+            "iOS sysdiagnose + UnifiedLogs".into()
+        } else {
+            "iOS sysdiagnose (TAR.GZ)".into()
+        },
         file_size_bytes: file_size,
         total_lines_scanned: total_lines,
         has_fs_snapshot: true,
@@ -505,6 +716,157 @@ where
         detectors,
         duration_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// Fast budgeted streaming scan of Apple Unified Logs (`.tracev3`) using `macos-unifiedlogs`.
+/// Filters strictly by subsystem/process BEFORE formatting `.message()` to stay blazing fast
+/// and cap RAM at 24 MB on mobile devices.
+fn scan_unified_logs(
+    logarchive_dir: &Path,
+    active_rules: &[&CompiledRule],
+    rule_hits: &mut HashMap<String, (u8, EvidenceItem, FindingStatus)>,
+    summary: &mut UnifiedLogSummary,
+) {
+    let provider = LogarchiveProvider::new(logarchive_dir);
+    let opts = VisitOptions {
+        string_loading: StringLoading::Budgeted(24 * 1024 * 1024),
+    };
+
+    let _ = visit_provider_with_options(&provider, opts, |entry| {
+        summary.entries_scanned += 1;
+        // Safety cap so gigantic 1M+ entry archives stay responsive on phones
+        if summary.entries_scanned > 1_200_000 {
+            return ControlFlow::Break(());
+        }
+
+        let sub = entry.subsystem.unwrap_or("");
+        let proc_path = entry.process.unwrap_or("");
+        let proc_base = proc_path.rsplit('/').next().unwrap_or(proc_path);
+
+        let is_icloud_sub = sub.starts_with("com.apple.ids")
+            || sub.starts_with("com.apple.rapport")
+            || sub.starts_with("com.apple.appleaccount")
+            || sub.starts_with("com.apple.accounts")
+            || sub.starts_with("com.apple.cloudd")
+            || sub.starts_with("com.apple.authkit")
+            || matches!(proc_base, "identityservicesd" | "rapportd" | "accountsd" | "akd" | "cloudd");
+
+        let is_security_sub = sub.starts_with("com.apple.amfi")
+            || sub.starts_with("com.apple.CoreDevice")
+            || sub.starts_with("com.apple.mobileinstallation")
+            || sub.starts_with("com.apple.containermanager")
+            || matches!(proc_base, "amfid" | "installd" | "misagent" | "lockdownd");
+
+        let is_user_app = proc_path.contains("/Bundle/Application/");
+
+        if !is_icloud_sub && !is_security_sub && !is_user_app {
+            return ControlFlow::Continue(());
+        }
+
+        let msg_rc = entry.message();
+        let msg: &str = msg_rc.as_str();
+        if msg.is_empty() {
+            return ControlFlow::Continue(());
+        }
+
+        if is_icloud_sub {
+            if msg.contains("iCloud") || msg.contains("AppleAccount") || msg.contains("IDSDevice") {
+                summary.icloud_active = true;
+            }
+            if summary.icloud_devices.len() < 24 {
+                extract_apple_models_from_msg(msg, &mut summary.icloud_devices);
+            }
+            if summary.emails.len() < 24 && msg.contains('@') {
+                extract_emails_from_msg(msg, &mut summary.emails);
+            }
+        }
+
+        if is_security_sub && !summary.dev_mode_enabled {
+            let low = msg.to_ascii_lowercase();
+            if low.contains("developer mode is enabled")
+                || low.contains("developermodeenabled = 1")
+                || low.contains("developer_mode_status: enabled")
+            {
+                summary.dev_mode_enabled = true;
+                summary.dev_mode_snippet = Some(truncate_snippet(msg, 180));
+            }
+        }
+
+        if proc_base.eq_ignore_ascii_case("Telegram") || msg.contains("ph.telegra.Telegraph") {
+            if summary.telegram_hits.len() < 12 {
+                extract_emails_from_msg(msg, &mut summary.emails);
+                if msg.contains("userId") || msg.contains("accountId") {
+                    summary.telegram_hits.insert(truncate_snippet(msg, 80));
+                }
+            }
+        }
+
+        // Run rules_db.txt on decoded UnifiedLog messages (catches Sileo, FxL, Relaxin, etc.)
+        if !active_rules.is_empty() {
+            let combined = if is_user_app {
+                format!("{proc_base}: {msg}")
+            } else {
+                msg.to_string()
+            };
+            let low = combined.to_ascii_lowercase();
+            for rule in active_rules {
+                // Priority 3 for UnifiedLogs (keeps ps.txt/MobileInstallation if already matched)
+                if let Some((prio, _, _)) = rule_hits.get(&rule.rule.id) {
+                    if *prio >= 3 {
+                        continue;
+                    }
+                }
+                if ios_rule_matches(rule, &combined, &low) {
+                    let ev = EvidenceItem::new(
+                        format!("{} [UnifiedLogs]", rule.rule.name),
+                        truncate_snippet(&combined, 220),
+                        format!("Найдено в UnifiedLogs (.tracev3 · {proc_base})"),
+                    )
+                    .with_file_line("system_logs.logarchive (.tracev3)", summary.entries_scanned);
+                    rule_hits.insert(rule.rule.id.clone(), (3, ev, rule.rule.severity));
+                }
+            }
+        }
+
+        ControlFlow::Continue(())
+    });
+}
+
+fn extract_apple_models_from_msg(msg: &str, out: &mut BTreeSet<String>) {
+    for prefix in ["iPhone", "iPad", "MacBook", "iMac", "Watch", "AppleTV"] {
+        let mut search = msg;
+        while let Some(pos) = search.find(prefix) {
+            let tail = &search[pos..];
+            let token: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == ',')
+                .collect();
+            if token.contains(',') && token.len() >= prefix.len() + 3 && token.len() <= 16 {
+                let friendly = map_apple_model(&token);
+                if friendly != "Apple Device" && friendly != "iPhone" && friendly != "iPad" {
+                    out.insert(format!("{friendly} ({token})"));
+                } else {
+                    out.insert(token);
+                }
+            }
+            search = &tail[prefix.len()..];
+        }
+    }
+}
+
+fn extract_emails_from_msg(msg: &str, out: &mut BTreeSet<String>) {
+    for word in msg.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ',' | ';' | '(' | ')' | '[' | ']')) {
+        if let Some((local, domain)) = word.split_once('@') {
+            if local.len() >= 2
+                && domain.contains('.')
+                && !domain.contains("apple.com")
+                && !word.contains("private")
+                && domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+            {
+                out.insert(word.to_string());
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -574,8 +936,6 @@ fn ios_rule_matches(rule: &CompiledRule, line: &str, line_lower: &str) -> bool {
     let Some(idx) = line_lower.find(pat.as_str()) else {
         return false;
     };
-    // Guard short plain words (like "esign", "ksign", "fxl", "sileo", "filza", "gbox")
-    // with ASCII identifier boundaries so "batteryDesignCapacity" or "RKSigning" NEVER false-positive!
     if !pat.contains('.') && !pat.contains('/') && pat.len() <= 10 {
         let bytes = line_lower.as_bytes();
         let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphabetic();
@@ -613,6 +973,34 @@ fn ios_status_tag(line: &str, kind: IosTarget) -> &'static str {
     }
 }
 
+fn check_lockdown_first_boot(line: &str, passport: &mut IosPassport) {
+    let ts = extract_ios_line_timestamp(line, IosTarget::MobileLockdown);
+    if let Some(ref t) = ts {
+        if passport.earliest_lockdown_ts.is_none() && line.contains("main: Starting Up") {
+            passport.earliest_lockdown_ts = Some(format_lockdown_ts(t));
+        }
+        // `data_ark.plist` / `pair_records/` only fail to exist on FIRST BOOT right after factory reset!
+        if passport.factory_reset_ts.is_none()
+            && (line.contains("Failed to load /private/var/root/Library/Lockdown/data_ark.plist")
+                || line.contains("Failed to open /private/var/root/Library/Lockdown/pair_records/"))
+        {
+            passport.factory_reset_ts = Some(format_lockdown_ts(t));
+        }
+    }
+}
+
+fn format_lockdown_ts(raw: &str) -> String {
+    // Convert "08/25/24 05:18:48" -> "25.08.2024 05:18:48"
+    if raw.len() >= 17 && raw.as_bytes()[2] == b'/' && raw.as_bytes()[5] == b'/' {
+        let mm = &raw[0..2];
+        let dd = &raw[3..5];
+        let yy = &raw[6..8];
+        let time = &raw[9..17];
+        return format!("{dd}.{mm}.20{yy} {time}");
+    }
+    raw.to_string()
+}
+
 fn check_ps_root_app(
     line: &str,
     entry: &str,
@@ -620,7 +1008,6 @@ fn check_ps_root_app(
     seen: &mut HashSet<String>,
     out: &mut Vec<EvidenceItem>,
 ) {
-    // Detect any user app in /var/containers/Bundle/Application/ running as uid 0 (root)!
     if !line.contains("/var/containers/Bundle/Application/") {
         return;
     }
@@ -704,7 +1091,11 @@ fn extract_mobile_install_timeline(
         } else if let Some(pos) = line.find("identity [") {
             line[pos + 10..].split(['/', ']']).next().unwrap_or("")
         } else if let Some(pos) = line.find("identities:") {
-            line[pos..].split('[').nth(1).and_then(|s| s.split(['/', ']']).next()).unwrap_or("")
+            line[pos..]
+                .split('[')
+                .nth(1)
+                .and_then(|s| s.split(['/', ']']).next())
+                .unwrap_or("")
         } else {
             ""
         }
@@ -743,7 +1134,6 @@ fn extract_mobile_install_timeline(
 }
 
 fn extract_sysdiag_folder_timestamp(path: &str) -> Option<String> {
-    // e.g. sysdiagnose_2025.02.04_20-05-49+0300_iPhone-OS_iPhone_20A392/...
     let root = path.split('/').next()?;
     let rest = root.strip_prefix("sysdiagnose_")?;
     if rest.len() >= 19 {
@@ -759,7 +1149,6 @@ fn extract_sysdiag_folder_timestamp(path: &str) -> Option<String> {
 fn extract_ios_line_timestamp(line: &str, kind: IosTarget) -> Option<String> {
     match kind {
         IosTarget::MobileInstallation | IosTarget::MobileContainerManager => {
-            // "Tue Feb  4 19:15:17 2025 [5764] ..."
             if line.len() >= 24 && line.as_bytes()[3] == b' ' && line.as_bytes()[7] == b' ' {
                 let prefix = line[0..24].trim();
                 if prefix.contains(':') {
@@ -769,14 +1158,12 @@ fn extract_ios_line_timestamp(line: &str, kind: IosTarget) -> Option<String> {
             None
         }
         IosTarget::MobileLockdown => {
-            // "12/12/24 16:37:25.682009 pid=73 ..."
             if line.len() >= 17 && line.as_bytes()[2] == b'/' && line.as_bytes()[5] == b'/' {
                 return Some(line[0..17].to_string());
             }
             None
         }
         IosTarget::CrashesSummary => {
-            // ".../ESign-2025-01-05-174449.000.ips"
             for token in line.split(['/', ',', ' ']) {
                 if let Some(pos) = token.find("-202") {
                     let tail = &token[pos + 1..];
@@ -961,11 +1348,19 @@ mod tests {
                 severity: sev,
             });
         }
+        // Enable deep `.tracev3` UnifiedLogs scan for benchmark
+        rules.push(CustomRule {
+            id: "deep_flag".into(),
+            name: "deep".into(),
+            pattern: DEEP_SCAN_SENTINEL.into(),
+            is_regex: false,
+            case_sensitive: true,
+            severity: FindingStatus::Clean,
+        });
         let compiled: Vec<CompiledRule> = rules
             .into_iter()
             .filter_map(|r| CompiledRule::compile(r).ok())
             .collect();
-        println!("Loaded {} iOS rules", compiled.len());
 
         for p in [
             "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/25a11c37-ad4b-4117-b940-5e7350190da2/scratch/ios_sysdiag/sys1.tar.gz",
@@ -978,29 +1373,19 @@ mod tests {
             let rep = analyze_ios_sysdiagnose(path, &compiled, |_, _| {}).unwrap();
             println!("\n=== {} ===", p.rsplit('/').next().unwrap());
             println!(
-                "Duration: {} ms | Size: {} MB | Lines: {} | Status: {:?}",
+                "Duration: {} ms | Lines: {} | Device: {} | Serial: {} | OS: {}",
                 rep.duration_ms,
-                rep.file_size_bytes / (1024 * 1024),
                 rep.total_lines_scanned,
-                rep.overall_status
-            );
-            println!(
-                "Device: {} | OS: {} | Serial: {} | Dump: {}",
                 rep.device.device_name,
-                rep.device.firmware,
                 rep.device.serial,
-                rep.device.fingerprint
+                rep.device.firmware
             );
             for d in &rep.detectors {
-                println!("  [{}] {:?} ({} items): {}", d.id, d.status, d.evidence.len(), d.summary);
-                for ev in d.evidence.iter().take(12) {
-                    println!(
-                        "    - {} | ts={:?} | {}:{}",
-                        ev.label,
-                        ev.timestamp,
-                        ev.source_file.as_deref().unwrap_or(""),
-                        ev.line_number.unwrap_or(0)
-                    );
+                println!("  [{}] {:?} ({}): {}", d.id, d.status, d.evidence.len(), d.summary);
+                if d.id == "device_accounts" {
+                    for ev in &d.evidence {
+                        println!("    * {} => {}", ev.label, ev.observed);
+                    }
                 }
             }
         }

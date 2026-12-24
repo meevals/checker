@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     onSelectTab = vm::selectTab,
                     onSelectScanPlatform = vm::selectScanPlatform,
+                    onToggleDeepUnifiedLogs = vm::setDeepUnifiedLogs,
                     onPickFile = { openFileLauncher.launch(arrayOf("*/*")) },
                     onImportRulesTxt = { importRulesLauncher.launch(arrayOf("*/*")) },
                     onExportRulesTxt = {

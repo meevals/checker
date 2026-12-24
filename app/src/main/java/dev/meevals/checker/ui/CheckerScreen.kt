@@ -119,6 +119,7 @@ fun CheckerScreen(
     state: CheckerUiState,
     onSelectTab: (AppTab) -> Unit,
     onSelectScanPlatform: (RulePlatform?) -> Unit,
+    onToggleDeepUnifiedLogs: (Boolean) -> Unit,
     onPickFile: () -> Unit,
     onImportRulesTxt: () -> Unit,
     onExportRulesTxt: () -> Unit,
@@ -205,7 +206,9 @@ fun CheckerScreen(
                                     activeRulesCount = state.dbRules.size,
                                     savedChecks = state.savedChecks,
                                     selectedPlatform = state.scanPlatformFilter,
+                                    deepUnifiedLogs = state.deepUnifiedLogs,
                                     onSelectPlatform = onSelectScanPlatform,
+                                    onToggleDeepUnifiedLogs = onToggleDeepUnifiedLogs,
                                     onPickFile = onPickFile,
                                     onOpenRules = { onSelectTab(AppTab.RULES) },
                                     onOpenDb = { onSelectTab(AppTab.HISTORY) },
@@ -213,6 +216,7 @@ fun CheckerScreen(
                                 )
                                 else -> ExpressiveReportTab(
                                     report = state.report,
+                                    savedChecks = state.savedChecks,
                                     dismissedKeys = state.dismissedFindingKeys,
                                     isSaved = state.isCurrentReportSaved,
                                     canJumpToSource = state.canJumpToSourceFile,
@@ -550,7 +554,9 @@ private fun ExpressiveHomeScreen(
     activeRulesCount: Int,
     savedChecks: List<AnalysisReport>,
     selectedPlatform: RulePlatform?,
+    deepUnifiedLogs: Boolean,
     onSelectPlatform: (RulePlatform?) -> Unit,
+    onToggleDeepUnifiedLogs: (Boolean) -> Unit,
     onPickFile: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenDb: () -> Unit,
@@ -569,7 +575,7 @@ private fun ExpressiveHomeScreen(
                     .clip(RoundedCornerShape(30.dp))
                     .background(MonoPalette.SurfaceContainer)
                     .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -641,6 +647,35 @@ private fun ExpressiveHomeScreen(
                             )
                         }
                     }
+                }
+
+                // Deep iOS UnifiedLogs (.tracev3) toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MonoPalette.SurfaceLow)
+                        .clickable { onToggleDeepUnifiedLogs(!deepUnifiedLogs) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Глубокий скан .tracev3 (iOS)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MonoPalette.TextPrimary,
+                        )
+                        Text(
+                            text = "iCloud, DevMode и UnifiedLogs (+5 сек)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MonoPalette.TextMuted,
+                        )
+                    }
+                    Switch(
+                        checked = deepUnifiedLogs,
+                        onCheckedChange = onToggleDeepUnifiedLogs,
+                    )
                 }
 
                 Button(
@@ -944,6 +979,7 @@ private enum class ReportFilterChip { ALL, DANGER, DELETED }
 @Composable
 private fun ExpressiveReportTab(
     report: AnalysisReport,
+    savedChecks: List<AnalysisReport>,
     dismissedKeys: Set<String>,
     isSaved: Boolean,
     canJumpToSource: Boolean,
@@ -974,7 +1010,25 @@ private fun ExpressiveReportTab(
         }
     }
     val timelineItems = remember(report) {
-        report.detectors.firstOrNull { it.id == "ios_install_timeline" }?.evidence.orEmpty()
+        report.detectors
+            .firstOrNull { it.id == "ios_install_timeline" || it.id == "android_install_timeline" }
+            ?.evidence
+            .orEmpty()
+    }
+    val accountsRows = remember(report) {
+        ReportExporter.collectAccountsSummary(report)
+    }
+    val repeatInDb = remember(report, savedChecks) {
+        val sn = report.device.serial.trim()
+        if (ReportExporter.isUnknownSerial(sn)) {
+            null
+        } else {
+            savedChecks.firstOrNull { prev ->
+                prev.id != report.id &&
+                    prev.device.serial.equals(sn, ignoreCase = true) &&
+                    (prev.overallStatus == FindingStatus.DANGER || prev.overallStatus == FindingStatus.WARNING)
+            }
+        }
     }
     val hiddenCount = allFindings.size - visibleFindings.size
 
@@ -994,6 +1048,37 @@ private fun ExpressiveReportTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Repeat device alert from mini-DB
+        if (repeatInDb != null) {
+            item(key = "repeat_db_alert") {
+                val prevDate = remember(repeatInDb.timestampMs) {
+                    SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date(repeatInDb.timestampMs))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(StatusColors.WarningContainer)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(StatusColors.WarningAccent),
+                    )
+                    Text(
+                        text = "Серийка уже есть в мини-БД (от $prevDate — ранее были находки)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = StatusColors.OnWarningContainer,
+                    )
+                }
+            }
+        }
+
         // Expressive Tonal Verdict Hero (Big count + Dump vs Now time)
         item(key = "verdict_hero") {
             val bg = StatusColors.containerFor(effectiveStatus)
@@ -1134,13 +1219,16 @@ private fun ExpressiveReportTab(
             }
         }
 
-        // MD3 Expressive Grouped Device Passport (Yellow Unknown serial!)
+        // MD3 Expressive Grouped Device Passport (Deduplicated for iOS, Yellow Unknown serial!)
         item(key = "passport_group") {
+            val isIos = ReportExporter.isIosDevice(report.device)
             val rows = buildList {
                 add("Устройство" to report.device.deviceName)
                 add("Серийный номер" to ReportExporter.displaySerial(report.device.serial))
                 add("Модель / Билд" to report.device.buildModel)
-                add("Прошивка" to report.device.firmware)
+                if (!isIos) {
+                    add("Прошивка" to report.device.firmware)
+                }
                 add("Ядро" to report.device.kernel)
                 if (report.note.isNotBlank()) add("Заметка" to report.note)
             }
@@ -1192,7 +1280,7 @@ private fun ExpressiveReportTab(
             }
         }
 
-        // Clean Install / Uninstall Timeline (if present, e.g. iOS MobileInstallation)
+        // Clean Install / Uninstall Timeline (iOS & Android)
         if (timelineItems.isNotEmpty()) {
             item(key = "timeline_card") {
                 Column(
@@ -1342,6 +1430,43 @@ private fun ExpressiveReportTab(
                     onDismiss = { onDismissFinding(findingDismissKey(f.item)) },
                     onJumpToLine = onJumpToLine,
                 )
+            }
+        }
+
+        // Bottom Footer: Accounts, iCloud / Telegram & Factory Reset / First Boot
+        if (accountsRows.isNotEmpty()) {
+            item(key = "accounts_footer") {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "Аккаунты, iCloud / Telegram и первый запуск",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MonoPalette.TextSecondary,
+                        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 4.dp),
+                    )
+                    accountsRows.forEachIndexed { idx, (label, value) ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(groupItemShape(idx, accountsRows.size))
+                                .background(MonoPalette.SurfaceContainer)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MonoPalette.TextPrimary,
+                            )
+                            Text(
+                                text = value,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MonoPalette.TextSecondary,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

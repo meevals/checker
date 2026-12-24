@@ -104,6 +104,25 @@ object ReportExporter {
         } else {
             ""
         }
+        val isIos = isIosDevice(report.device)
+        val firmwareHtml = if (!isIos) {
+            """<div class="kv"><span class="k">Прошивка:</span> <span class="v">${esc(report.device.firmware)}</span></div>"""
+        } else {
+            ""
+        }
+        val accountsItems = collectAccountsSummary(report)
+        val accountsHtml = if (accountsItems.isNotEmpty()) {
+            val rows = accountsItems.joinToString("\n") { (k, v) ->
+                """<div class="kv"><span class="k">${esc(k)}:</span> <span class="v mono">${esc(v)}</span></div>"""
+            }
+            """
+            <div class="card passport">
+              $rows
+            </div>
+            """.trimIndent()
+        } else {
+            ""
+        }
         val serialClass = if (isUnknownSerial) "v mono warn" else "v mono"
 
         return """
@@ -188,7 +207,7 @@ object ReportExporter {
       <div class="kv"><span class="k">Серийка:</span> <span class="$serialClass">${esc(displaySerial(report.device.serial))}</span></div>
       <div class="kv"><span class="k">Модель / Билд:</span> <span class="v mono">${esc(report.device.buildModel)}</span></div>
       <div class="kv"><span class="k">$osLabel:</span> <span class="v">${esc(osValue)}</span></div>
-      <div class="kv"><span class="k">Прошивка:</span> <span class="v">${esc(report.device.firmware)}</span></div>
+      $firmwareHtml
       <div class="kv"><span class="k">Ядро:</span> <span class="v mono">${esc(report.device.kernel)}</span></div>
       $dumpHtml
       <div class="kv"><span class="k">Проверено:</span> <span class="v mono">${esc(checkTime)}</span></div>
@@ -198,6 +217,8 @@ object ReportExporter {
     <div class="findings">
       $findingsHtml
     </div>
+
+    $accountsHtml
   </div>
 </body>
 </html>
@@ -214,6 +235,7 @@ object ReportExporter {
         val osValue = formatOs(report.device)
         val dumpTime = extractDumpTime(report)
         val checkTime = formatNowTime(report.timestampMs)
+        val isIos = isIosDevice(report.device)
 
         appendLine("$statusHeadline  |  ${report.fileName}")
         appendLine("────────────────────────────────────────────────────────")
@@ -221,7 +243,9 @@ object ReportExporter {
         appendLine("Серийка:        ${displaySerial(report.device.serial)}")
         appendLine("Модель / Билд:  ${report.device.buildModel}")
         appendLine("${(osLabel + ":").padEnd(15)} $osValue")
-        appendLine("Прошивка:       ${report.device.firmware}")
+        if (!isIos) {
+            appendLine("Прошивка:       ${report.device.firmware}")
+        }
         appendLine("Ядро:           ${report.device.kernel}")
         if (dumpTime.isNotBlank()) {
             appendLine("Дамп снят:      $dumpTime")
@@ -247,6 +271,25 @@ object ReportExporter {
                 appendLine("   Причина: ${f.reason}")
             }
         }
+
+        val accountsItems = collectAccountsSummary(report)
+        if (accountsItems.isNotEmpty()) {
+            appendLine()
+            appendLine("────────────────────────────────────────────────────────")
+            accountsItems.forEach { (k, v) ->
+                appendLine("$k: $v")
+            }
+        }
+    }
+
+    fun isIosDevice(device: DeviceIdentity): Boolean =
+        device.vendorProfile.contains("iOS", ignoreCase = true) ||
+            device.androidRelease.startsWith("iOS") ||
+            device.androidRelease.startsWith("iPadOS")
+
+    fun collectAccountsSummary(report: AnalysisReport): List<Pair<String, String>> {
+        val det = report.detectors.firstOrNull { it.id == "device_accounts" } ?: return emptyList()
+        return det.evidence.map { it.label to it.observed }
     }
 
     /**

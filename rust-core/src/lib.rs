@@ -228,6 +228,173 @@ where
         );
     }
 
+    // 5b. Android Accounts (deduplicated emails, Telegram IDs) + Factory Reset / Boot Count
+    {
+        let mut acc_evidence: Vec<EvidenceItem> = Vec::new();
+        let mut emails: Vec<String> = Vec::new();
+        let mut tg_ids: Vec<String> = Vec::new();
+        let mut other_accounts: Vec<String> = Vec::new();
+
+        for (acc_type, acc_name) in &parsed.accounts {
+            let t_low = acc_type.to_ascii_lowercase();
+            if t_low.contains("telegram")
+                || t_low.contains("challegram")
+                || t_low.contains("nekogram")
+                || t_low.contains("ayugram")
+                || t_low.contains("ime.android")
+            {
+                tg_ids.push(format!("{acc_name} ({acc_type})"));
+            } else if acc_name.contains('@') || t_low == "com.google" {
+                emails.push(acc_name.clone());
+            } else {
+                other_accounts.push(format!("{acc_name} ({acc_type})"));
+            }
+        }
+
+        // Earliest user app install time >= 2020-01-01 as first-setup / post-reset estimate
+        let mut user_installs: Vec<(String, String, String, u64)> = Vec::new();
+        for (pkg, meta) in &parsed.package_meta {
+            if !meta.is_data_app {
+                continue;
+            }
+            let p_low = pkg.to_ascii_lowercase();
+            if p_low.starts_with("com.android.")
+                || p_low.starts_with("com.google.")
+                || p_low.starts_with("com.miui.")
+                || p_low.starts_with("com.xiaomi.")
+                || p_low.starts_with("com.oplus.")
+                || p_low.starts_with("com.coloros.")
+                || p_low.starts_with("com.samsung.")
+                || p_low.starts_with("com.qualcomm.")
+                || p_low.starts_with("com.mediatek.")
+            {
+                continue;
+            }
+            if let Some(ref ts) = meta.first_install_time {
+                if ts.as_str() >= "2020-01-01" {
+                    user_installs.push((
+                        ts.clone(),
+                        pkg.clone(),
+                        meta.location.file.clone(),
+                        meta.location.line,
+                    ));
+                }
+            }
+        }
+        user_installs.sort_by(|a, b| b.0.cmp(&a.0)); // newest first
+
+        let earliest_setup = user_installs.last().map(|x| x.0.clone());
+        if let Some(ref first_ts) = earliest_setup {
+            let boot_info = parsed
+                .boot_count
+                .map(|n| format!(" · перезагрузок после сброса: {n}"))
+                .unwrap_or_default();
+            acc_evidence.push(EvidenceItem::new(
+                "Сброс / Первый запуск",
+                format!("{first_ts}{boot_info}"),
+                "Самая ранняя установка пользовательского ПО после сброса/настройки + счётчик boot_count.",
+            ));
+        } else if let Some(n) = parsed.boot_count {
+            acc_evidence.push(EvidenceItem::new(
+                "Сброс / Первый запуск",
+                format!("Перезагрузок после сброса (boot_count): {n}"),
+                "Счётчик загрузок системы после последнего сброса до заводских настроек.",
+            ));
+        }
+
+        if !emails.is_empty() {
+            acc_evidence.push(EvidenceItem::new(
+                format!("Почты / Google ({})", emails.len()),
+                emails.join(", "),
+                "Уникальные почтовые аккаунты из dumpsys account.",
+            ));
+        }
+        if !tg_ids.is_empty() {
+            acc_evidence.push(EvidenceItem::new(
+                format!("Telegram ({})", tg_ids.len()),
+                tg_ids.join(", "),
+                "Аккаунты и ID Telegram из dumpsys account.",
+            ));
+        }
+        let total_unique = parsed.accounts.len();
+        if total_unique > 0 {
+            let extra = if other_accounts.is_empty() {
+                String::new()
+            } else {
+                format!(" · прочие: {}", other_accounts.iter().take(6).cloned().collect::<Vec<_>>().join(", "))
+            };
+            acc_evidence.push(EvidenceItem::new(
+                format!("Всего уникальных аккаунтов: {total_unique}"),
+                format!("Почт: {}, Telegram: {}, прочих: {}{extra}", emails.len(), tg_ids.len(), other_accounts.len()),
+                "Суммарное количество уникальных аккаунтов на устройстве без повторений.",
+            ));
+        }
+
+        if !acc_evidence.is_empty() {
+            detectors.push(DetectorResult {
+                id: "device_accounts".into(),
+                title: "Аккаунты, Telegram и первый запуск".into(),
+                status: FindingStatus::Clean,
+                summary: format!("Уникальных аккаунтов: {total_unique} (почт: {}, Telegram: {})", emails.len(), tg_ids.len()),
+                evidence: acc_evidence,
+                visibility_limitations: "Извлекается из dumpsys account, settings (boot_count) и firstInstallTime.".into(),
+            });
+        }
+
+        // Clean recent installs timeline (top 25 newest non-system apps)
+        if !user_installs.is_empty() {
+            let tl_items: Vec<EvidenceItem> = user_installs
+                .into_iter()
+                .take(25)
+                .map(|(ts, pkg, file, line)| {
+                    EvidenceItem::new(
+                        format!("Установлено: {pkg}"),
+                        format!("firstInstallTime={ts}"),
+                        "Стороннее приложение (/data/app/)",
+                    )
+                    .with_file_line(&file, line)
+                    .with_timestamp(Some(&ts))
+                })
+                .collect();
+            detectors.push(DetectorResult {
+                id: "android_install_timeline".into(),
+                title: "Хронология установок (сторонние APK)".into(),
+                status: FindingStatus::Clean,
+                summary: format!("Последние {} сторонних установок (системные пакеты отфильтрованы)", tl_items.len()),
+                evidence: tl_items,
+                visibility_limitations: "Источник: dumpsys package (только /data/app/).".into(),
+            });
+        }
+
+        // Anti-fake dump integrity check (for ZIP/full bugreports)
+        if parsed.total_lines > 5000 {
+            let mut missing = Vec::new();
+            if !parsed.sections_seen.contains("SYSTEM PROPERTIES") {
+                missing.push("SYSTEM PROPERTIES");
+            }
+            if !parsed.sections_seen.contains("DUMPSYS PACKAGE") {
+                missing.push("DUMPSYS PACKAGE");
+            }
+            if !parsed.sections_seen.contains("PROCESSES") {
+                missing.push("PROCESSES");
+            }
+            if !missing.is_empty() {
+                detectors.push(DetectorResult {
+                    id: "dump_integrity".into(),
+                    title: "Целостность дампа (анти-фейк)".into(),
+                    status: FindingStatus::Warning,
+                    summary: format!("Отсутствуют ключевые секции: {}", missing.join(", ")),
+                    evidence: vec![EvidenceItem::new(
+                        "Обрезанный / изменённый дамп",
+                        format!("Не найдены секции: {}", missing.join(", ")),
+                        "В полноценном Android bugreport эти секции всегда присутствуют; возможно, файл был отредактирован или обрезан.",
+                    )],
+                    visibility_limitations: "Проверяется наличие базовых секций dumpstate.".into(),
+                });
+            }
+        }
+    }
+
     // 6. Fill fallback dump capture date on snapshot/static findings that don't have a per-line timestamp
     if let Some(ref dump_ts) = parsed.dump_timestamp {
         let fallback = format!("Дамп: {dump_ts}");

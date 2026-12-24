@@ -57,6 +57,8 @@ pub struct ParsedBugreport {
     pub artifact_hits: artifacts::ArtifactHits,
     pub custom_rule_hits: BTreeMap<String, Vec<CustomRuleHit>>,
     pub sections_seen: BTreeSet<String>,
+    pub accounts: BTreeSet<(String, String)>,
+    pub boot_count: Option<u32>,
     pub total_lines: u64,
     pub has_fs_snapshot: bool,
     pub fs_entry_paths: Vec<String>,
@@ -145,6 +147,30 @@ impl ParsedBugreport {
         if self.dump_timestamp.is_none() && line.contains("== dumpstate:") {
             if let Some(ts) = artifacts::extract_timestamp(line) {
                 self.dump_timestamp = Some(ts);
+            }
+        }
+
+        // Capture deduplicated device accounts (Google emails, Telegram IDs, etc.)
+        if self.accounts.len() < 128 && line.contains("Account {name=") {
+            if let Some(start) = line.find("Account {name=") {
+                let rest = &line[start + 14..];
+                if let Some((name, after_name)) = rest.split_once(", type=") {
+                    let acc_type = after_name.split('}').next().unwrap_or("").trim();
+                    let acc_name = name.trim();
+                    if !acc_name.is_empty() && !acc_type.is_empty() {
+                        self.accounts.insert((acc_type.to_string(), acc_name.to_string()));
+                    }
+                }
+            }
+        }
+
+        // Capture Android boot_count (number of reboots since last factory reset)
+        if self.boot_count.is_none() && line.contains("name:boot_count") && line.contains("value:") {
+            if let Some(pos) = line.find("value:") {
+                let val_str = line[pos + 6..].split_whitespace().next().unwrap_or("");
+                if let Ok(n) = val_str.parse::<u32>() {
+                    self.boot_count = Some(n);
+                }
             }
         }
 
