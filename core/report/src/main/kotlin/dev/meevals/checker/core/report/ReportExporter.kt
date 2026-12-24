@@ -53,8 +53,12 @@ object ReportExporter {
     fun toHtml(report: AnalysisReport): String {
         val statusDot = statusDotColor(report.overallStatus)
         val statusHeadline = statusHeadline(report)
-        val androidStr = formatAndroid(report.device)
+        val osLabel = osFieldLabel(report.device)
+        val osValue = formatOs(report.device)
+        val dumpTime = extractDumpTime(report)
+        val checkTime = formatNowTime(report.timestampMs)
         val findings = collectFindings(report)
+        val isUnknownSerial = isUnknownSerial(report.device.serial)
 
         val findingsHtml = if (findings.isEmpty()) {
             """
@@ -95,6 +99,12 @@ object ReportExporter {
         } else {
             ""
         }
+        val dumpHtml = if (dumpTime.isNotBlank()) {
+            """<div class="kv"><span class="k">Дамп снят:</span> <span class="v mono">${esc(dumpTime)}</span></div>"""
+        } else {
+            ""
+        }
+        val serialClass = if (isUnknownSerial) "v mono warn" else "v mono"
 
         return """
 <!DOCTYPE html>
@@ -108,8 +118,8 @@ object ReportExporter {
     body {
       margin: 0;
       padding: 20px 14px 36px;
-      background: #000000;
-      color: #FAFAFA;
+      background: #0F0F11;
+      color: #F4F4F5;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       -webkit-font-smoothing: antialiased;
     }
@@ -121,16 +131,15 @@ object ReportExporter {
       justify-content: space-between;
       gap: 10px;
       padding-bottom: 14px;
-      border-bottom: 1px solid #1E1E24;
+      border-bottom: 1px solid #27272C;
     }
     .status { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 700; }
     .dot { width: 10px; height: 10px; border-radius: 999px; flex-shrink: 0; }
     .dot-sm { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; display: inline-block; }
-    .file { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #71717A; word-break: break-all; }
+    .file { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #9CA3AF; word-break: break-all; }
     .card {
-      background: #0F0F12;
-      border: 1px solid #1E1E24;
-      border-radius: 16px;
+      background: #1D1D21;
+      border-radius: 22px;
       padding: 16px;
     }
     .passport {
@@ -140,8 +149,9 @@ object ReportExporter {
       font-size: 13px;
     }
     .kv { line-height: 1.45; }
-    .k { color: #71717A; }
-    .v { color: #FAFAFA; font-weight: 500; }
+    .k { color: #A1A1AA; }
+    .v { color: #F4F4F5; font-weight: 500; }
+    .warn { color: #FFDFA0; background: #47330B; padding: 1px 7px; border-radius: 999px; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; word-break: break-word; }
     .findings { display: flex; flex-direction: column; gap: 10px; }
     .finding { display: flex; flex-direction: column; gap: 8px; }
@@ -149,8 +159,8 @@ object ReportExporter {
     .finding-title { display: flex; align-items: center; gap: 8px; font-weight: 600; color: #FFFFFF; }
     .loc { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: #A1A1AA; }
     .code-line {
-      background: #16161B;
-      border: 1px solid #24242C;
+      background: #141417;
+      border-left: 3px solid #EF4444;
       border-radius: 10px;
       padding: 9px 12px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -175,11 +185,13 @@ object ReportExporter {
 
     <div class="card passport">
       <div class="kv"><span class="k">Устройство:</span> <span class="v">${esc(report.device.deviceName)}</span></div>
-      <div class="kv"><span class="k">Серийка:</span> <span class="v mono">${esc(report.device.serial)}</span></div>
+      <div class="kv"><span class="k">Серийка:</span> <span class="$serialClass">${esc(displaySerial(report.device.serial))}</span></div>
       <div class="kv"><span class="k">Модель / Билд:</span> <span class="v mono">${esc(report.device.buildModel)}</span></div>
-      <div class="kv"><span class="k">Android:</span> <span class="v">${esc(androidStr)}</span></div>
+      <div class="kv"><span class="k">$osLabel:</span> <span class="v">${esc(osValue)}</span></div>
       <div class="kv"><span class="k">Прошивка:</span> <span class="v">${esc(report.device.firmware)}</span></div>
       <div class="kv"><span class="k">Ядро:</span> <span class="v mono">${esc(report.device.kernel)}</span></div>
+      $dumpHtml
+      <div class="kv"><span class="k">Проверено:</span> <span class="v mono">${esc(checkTime)}</span></div>
       $noteHtml
     </div>
 
@@ -198,16 +210,23 @@ object ReportExporter {
     fun toPlainText(report: AnalysisReport): String = buildString {
         val findings = collectFindings(report)
         val statusHeadline = statusHeadline(report)
-        val androidStr = formatAndroid(report.device)
+        val osLabel = osFieldLabel(report.device)
+        val osValue = formatOs(report.device)
+        val dumpTime = extractDumpTime(report)
+        val checkTime = formatNowTime(report.timestampMs)
 
-        appendLine("${statusHeadline}  |  ${report.fileName}")
+        appendLine("$statusHeadline  |  ${report.fileName}")
         appendLine("────────────────────────────────────────────────────────")
         appendLine("Устройство:     ${report.device.deviceName}")
-        appendLine("Серийка:        ${report.device.serial}")
+        appendLine("Серийка:        ${displaySerial(report.device.serial)}")
         appendLine("Модель / Билд:  ${report.device.buildModel}")
-        appendLine("Android:        $androidStr")
+        appendLine("${(osLabel + ":").padEnd(15)} $osValue")
         appendLine("Прошивка:       ${report.device.firmware}")
         appendLine("Ядро:           ${report.device.kernel}")
+        if (dumpTime.isNotBlank()) {
+            appendLine("Дамп снят:      $dumpTime")
+        }
+        appendLine("Проверено:      $checkTime")
         if (report.note.isNotBlank()) {
             appendLine("Заметка:        ${report.note}")
         }
@@ -228,6 +247,95 @@ object ReportExporter {
                 appendLine("   Причина: ${f.reason}")
             }
         }
+    }
+
+    /**
+     * Compact 1-tap summary for pasting into chat (no nickname, no bloat).
+     */
+    fun toChatSummary(report: AnalysisReport): String = buildString {
+        val findings = collectFindings(report)
+        val dumpTime = extractDumpTime(report)
+        appendLine("Устройство: ${report.device.deviceName} (${formatOs(report.device)})")
+        appendLine("Серийка: ${displaySerial(report.device.serial)}")
+        if (dumpTime.isNotBlank()) appendLine("Дамп: $dumpTime")
+        if (findings.isEmpty()) {
+            append("Результат: Находок не обнаружено")
+        } else {
+            appendLine("Найдено (${findings.size}):")
+            findings.take(15).forEachIndexed { idx, f ->
+                val ts = if (f.timestamp.isNotBlank()) " · ${f.timestamp}" else ""
+                appendLine("${idx + 1}. ${f.title}$ts")
+            }
+        }
+    }.trimEnd()
+
+    /**
+     * Compact single-line entry for `checks_db.txt`:
+     * `Дата | Серийка | Устройство (ОС) | Статус | Найдено`
+     */
+    fun toMiniDbLine(report: AnalysisReport): String {
+        val findings = collectFindings(report)
+        val dateStr = formatNowTime(report.timestampMs)
+        val serial = displaySerial(report.device.serial).replace("|", "/")
+        val dev = "${report.device.deviceName} (${formatOs(report.device)})".replace("|", "/")
+        val status = when (report.overallStatus) {
+            FindingStatus.DANGER -> "CRITICAL"
+            FindingStatus.WARNING -> "WARNING"
+            FindingStatus.CLEAN -> "CLEAN"
+            FindingStatus.UNSUPPORTED -> "PARTIAL"
+            FindingStatus.ERROR -> "ERROR"
+        }
+        val summary = if (findings.isEmpty()) {
+            "Чисто"
+        } else {
+            findings.take(8).joinToString(", ") { f ->
+                f.title.removePrefix("Rule: ").replace("|", "/").take(42)
+            }
+        }
+        return "$dateStr | $serial | $dev | $status | $summary"
+    }
+
+    fun extractDumpTime(report: AnalysisReport): String {
+        if (report.device.vendorProfile.contains("iOS", ignoreCase = true) && report.device.fingerprint.isNotBlank()) {
+            return report.device.fingerprint
+        }
+        for (d in report.detectors) {
+            for (e in d.evidence) {
+                val ts = e.timestamp ?: continue
+                if (ts.startsWith("Дамп: ")) {
+                    return ts.removePrefix("Дамп: ").trim()
+                }
+            }
+        }
+        return ""
+    }
+
+    fun isUnknownSerial(serial: String): Boolean {
+        val t = serial.trim()
+        return t.isEmpty() || t.equals("Unknown", ignoreCase = true) || t.equals("Не указан", ignoreCase = true)
+    }
+
+    fun displaySerial(serial: String): String = if (isUnknownSerial(serial)) "Unknown" else serial.trim()
+
+    fun formatOs(device: DeviceIdentity): String {
+        val rel = device.androidRelease.ifBlank { "Unknown" }
+        val sdk = device.sdkInt.ifBlank { "Unknown" }
+        if (device.vendorProfile.contains("iOS", ignoreCase = true) || rel.startsWith("iOS") || rel.startsWith("iPadOS")) {
+            return if (sdk != "Unknown" && sdk.isNotBlank()) "$rel ($sdk)" else rel
+        }
+        return if (sdk != "Unknown") "Android $rel (SDK $sdk)" else "Android $rel"
+    }
+
+    private fun osFieldLabel(device: DeviceIdentity): String =
+        if (device.vendorProfile.contains("iOS", ignoreCase = true) || device.androidRelease.startsWith("iOS") || device.androidRelease.startsWith("iPadOS")) {
+            "Система"
+        } else {
+            "Android"
+        }
+
+    private fun formatNowTime(timestampMs: Long): String {
+        val fmt = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault())
+        return fmt.format(java.util.Date(timestampMs))
     }
 
     private fun collectFindings(report: AnalysisReport): List<ReportFinding> {
@@ -288,12 +396,6 @@ object ReportExporter {
         FindingStatus.WARNING -> "#F59E0B"
         FindingStatus.CLEAN -> "#22C55E"
         FindingStatus.UNSUPPORTED -> "#71717A"
-    }
-
-    private fun formatAndroid(device: DeviceIdentity): String {
-        val rel = device.androidRelease.ifBlank { "Unknown" }
-        val sdk = device.sdkInt.ifBlank { "Unknown" }
-        return if (sdk != "Unknown") "Android $rel (SDK $sdk)" else "Android $rel"
     }
 
     private fun esc(s: String): String = s

@@ -63,6 +63,7 @@ data class CheckerUiState(
     val ignorePatterns: List<String> = emptyList(),
     val scanPlatformFilter: RulePlatform? = null, // null = Auto (Android + iOS)
     val savedChecks: List<AnalysisReport> = emptyList(),
+    val miniDbText: String = "",
     val lineViewer: LineViewerState? = null,
     val toastMessage: String? = null,
 )
@@ -85,13 +86,16 @@ class CheckerViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val rawDb = RulesDbStore(appCtx).loadRawText()
             val parsed = RulesDbParser.parse(rawDb)
-            val saved = SavedChecksStore(appCtx).loadAll()
+            val checksStore = SavedChecksStore(appCtx)
+            val saved = checksStore.loadAll()
+            val miniDb = checksStore.readMiniDbText()
             _uiState.update {
                 it.copy(
                     rulesDbText = rawDb,
                     dbRules = parsed.rules,
                     ignorePatterns = parsed.ignorePatterns,
                     savedChecks = saved,
+                    miniDbText = miniDb,
                 )
             }
         }
@@ -303,13 +307,15 @@ class CheckerViewModel : ViewModel() {
             val store = SavedChecksStore(appCtx)
             store.save(updated)
             val all = store.loadAll()
+            val miniDb = store.readMiniDbText()
             _uiState.update {
                 it.copy(
                     report = updated,
                     dismissedFindingKeys = emptySet(),
                     isCurrentReportSaved = true,
                     savedChecks = all,
-                    toastMessage = "Результат сохранён в историю",
+                    miniDbText = miniDb,
+                    toastMessage = "Занесено в мини-БД (checks_db.txt)",
                 )
             }
         }
@@ -340,13 +346,59 @@ class CheckerViewModel : ViewModel() {
             val store = SavedChecksStore(appCtx)
             store.delete(reportId)
             val all = store.loadAll()
+            val miniDb = store.readMiniDbText()
             _uiState.update { state ->
                 state.copy(
                     savedChecks = all,
+                    miniDbText = miniDb,
                     isCurrentReportSaved = if (state.report?.id == reportId) false else state.isCurrentReportSaved,
                 )
             }
         }
+    }
+
+    fun deleteDbRule(context: Context, pattern: String) {
+        val target = pattern.trim()
+        if (target.isEmpty()) return
+        val lines = _uiState.value.rulesDbText.lines()
+        val filtered = lines.filterNot { line ->
+            val t = line.trim()
+            if (t.isEmpty() || t.startsWith("#") || t.startsWith("[")) {
+                false
+            } else {
+                val first = t.split("|").first().trim().removePrefix("regex:").trim()
+                first.equals(target, ignoreCase = true)
+            }
+        }
+        saveRulesDbText(context, filtered.joinToString("\n"))
+    }
+
+    fun addIgnorePattern(context: Context, pattern: String) {
+        val clean = pattern.trim()
+        if (clean.isEmpty()) return
+        val cur = _uiState.value.rulesDbText
+        val updated = if (cur.contains("[IGNORE]")) {
+            cur.trimEnd() + "\n" + clean + "\n"
+        } else {
+            cur.trimEnd() + "\n\n[IGNORE]\n" + clean + "\n"
+        }
+        saveRulesDbText(context, updated)
+    }
+
+    fun exportMiniDbFile(context: Context): File {
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val outFile = File(exportDir, "checks_db.txt")
+        outFile.writeText(_uiState.value.miniDbText.ifBlank { SavedChecksStore(context.applicationContext).readMiniDbText() })
+        return outFile
+    }
+
+    fun buildChatSummary(): String? {
+        val report = filteredReportForExport() ?: return null
+        return ReportExporter.toChatSummary(report)
+    }
+
+    fun showToast(message: String) {
+        _uiState.update { it.copy(toastMessage = message) }
     }
 
     fun saveRulesDbText(context: Context, newText: String) {

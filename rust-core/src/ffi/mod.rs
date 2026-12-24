@@ -200,7 +200,18 @@ pub fn read_file_lines_around(
     target_line: u64,
     radius: u64,
 ) -> Result<Vec<FfiFileLine>, CheckerError> {
-    let mut source = open_source(Path::new(&file_path)).map_err(|e| CheckerError::AnalysisFailed {
+    let path = Path::new(&file_path);
+    if crate::ios_sysdiag::is_ios_sysdiagnose_tar_gz(path) {
+        let lines = crate::ios_sysdiag::read_tar_gz_lines_window(path, &entry_name, target_line, radius)
+            .map_err(|e| CheckerError::AnalysisFailed {
+                reason: e.to_string(),
+            })?;
+        return Ok(lines
+            .into_iter()
+            .map(|(line_number, text)| FfiFileLine { line_number, text })
+            .collect());
+    }
+    let mut source = open_source(path).map_err(|e| CheckerError::AnalysisFailed {
         reason: e.to_string(),
     })?;
     let lines = source

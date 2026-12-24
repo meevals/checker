@@ -152,35 +152,91 @@ com.netvor.settings.database.editor | SetEdit (редактор системны
 io.github.muntashirakon.setedit | SetEdit OSS (редактор системных настроек) | Инструменты
 
 [IOS:CRITICAL]
-# --- Jailbreak, инжекторы и редакторы памяти (sysdiagnose / .ips / Analytics) ---
-com.opa334.Dopamine | Dopamine (Rootless Jailbreak) | Jailbreak
-palera1n | Palera1n Jailbreak | Jailbreak
+# --- Джейлбрейки, полу-джейлы и эксплойты (iOS 14–26) ---
+com.aapl.relaxin | Джейлбрейк Relaxin (RootHide, iOS 16.5–17.3.1) | Jailbreak
+RelaxinLite | Браузерный джейлбрейк Relaxin Lite | Jailbreak
+RelaxinPostJailbreak | Компонент джейлбрейка Relaxin | Jailbreak
+/basebin/libjailbreak.dylib | Библиотека джейлбрейка (Relaxin / Dopamine) | Jailbreak
+com.opa334.Dopamine | Джейлбрейк Dopamine (iOS 15–26.0.1) | Jailbreak
+nathanlr | Полу-джейлбрейк NathanLR (iOS 16.5–17.0) | Jailbreak
+Serotonin | Полу-джейлбрейк Serotonin | Jailbreak
+com.roothide.bootstrap | RootHide Bootstrap | Jailbreak
+.jbroot- | Скрытый контейнер RootHide (.jbroot) | Jailbreak
+palera1n | Джейлбрейк palera1n (checkm8 до iPadOS 18.7.1) | Jailbreak
+unc0ver | Джейлбрейк unc0ver | Jailbreak
+Taurine | Джейлбрейк Taurine | Jailbreak
+Odyssey | Джейлбрейк Odyssey | Jailbreak
+checkra1n | Джейлбрейк checkra1n | Jailbreak
+Fugu15 | Джейлбрейк Fugu15 | Jailbreak
+Chimera | Джейлбрейк Chimera | Jailbreak
+XinaA15 | Джейлбрейк XinaA15 | Jailbreak
+DarkSword | Эксплойт-инструмент DarkSword (iOS 17–26) | Эксплойт
+Misaka26 | Модификатор системы Misaka26 (SparseRestore) | Эксплойт
+MisakaX | Модификатор системы MisakaX (SparseRestore) | Эксплойт
+
+# --- TrollStore, установщики и инжекторы ---
 com.opa334.TrollStore | TrollStore (установка неподписанных IPA) | TrollStore
-CydiaSubstrate | Cydia Substrate (инжектор твиков) | Инжект iOS
-libellekit.dylib | ElleKit (инжектор твиков iOS 15-18) | Инжект iOS
-ElleKit | ElleKit Framework | Инжект iOS
-Substitute | Substitute (инжектор твиков) | Инжект iOS
+TrollStore.app | Приложение TrollStore | TrollStore
+com.Alfie.TrollInstallerX | Установщик TrollStore (TrollInstallerX) | TrollStore
+TrollRestore | Установщик TrollStore (SparseRestore) | TrollStore
+TrollStar | Установщик TrollStore (TrollStar) | TrollStore
+TrollMisaka | Установщик TrollStore (TrollMisaka) | TrollStore
+TrollHelperOTA | Помощник установки TrollStore | TrollStore
+wiki.qaq.TrollFools | Инжектор .dylib под TrollStore (TrollFools) | Инжект iOS
+TrollDecrypt | Дампер IPA под TrollStore | TrollStore
+tg.uicache | Системный оверлей / утилита UIcache | Инжект iOS
+UIcache.app | Системный оверлей / утилита UIcache | Инжект iOS
+ch.xxtou.hudapp | Системный HUD-оверлей под TrollStore | Оверлеи iOS
+com.brutaltrip | Запрещённое ПО (BrutalTrip) | Софт iOS
+com.mizzz.changer | Запрещённое ПО (MizzzChanger) | Софт iOS
+com.haoict.ResolutionSetterSwift | Изменение разрешения (ResolutionSetter) | Утилиты iOS
+
+# --- Менеджеры пакетов, хуки, скрытие и редакторы памяти ---
 org.coolstar.sileo | Sileo (менеджер пакетов Jailbreak) | Jailbreak
+org.coolstar.SileoStore | Sileo (менеджер пакетов Jailbreak) | Jailbreak
 xyz.willy.zebra | Zebra (менеджер пакетов Jailbreak) | Jailbreak
+CydiaSubstrate | Cydia Substrate (инжектор твиков) | Инжект iOS
+libellekit.dylib | ElleKit (инжектор твиков iOS 15–26) | Инжект iOS
+ElleKit | ElleKit Framework | Инжект iOS
+libhooker | libhooker (инжектор твиков) | Инжект iOS
+Substitute | Substitute (инжектор твиков) | Инжект iOS
 com.opa334.choicy | Choicy (управление инжектом твиков) | Скрытие iOS
 vnodebypass | vnodebypass (скрытие Jailbreak) | Скрытие iOS
-iGameGod | iGameGod (редактор памяти / спидхак) | Читы iOS
-H5GG | H5GG (инжектор памяти iOS) | Читы iOS
-DLGMemor | DLGMemor (редактор памяти iOS) | Читы iOS
+iGameGod | iGameGod (редактор памяти) | Инжект iOS
+H5GG | H5GG (инжектор памяти iOS) | Инжект iOS
+DLGMemor | DLGMemor (редактор памяти iOS) | Инжект iOS
 FridaGadget | FridaGadget (динамический инжект iOS) | Инжект iOS
 
-[IOS:WARNING]
-# --- Подписчики IPA и утилиты (sideload) ---
+# --- Сайдлоадеры, контейнеры и JIT ---
+LiveContainer | LiveContainer (обход лимита 3 приложений и JIT) | Sideload iOS
+StikDebug | On-device отладчик и JIT-активатор (StikDebug) | JIT iOS
+StikJIT | On-device JIT-активатор (StikJIT) | JIT iOS
+LocalDevVPN | Локальный VPN для SideStore / StikDebug | JIT iOS
 ESign | ESign (установка переподписанных IPA) | Sideload iOS
+p3.xyz.yyyue.esign | ESign (подписчик IPA) | Sideload iOS
 Scarlet | Scarlet (установка переподписанных IPA) | Sideload iOS
 Feather | Feather (подписчик IPA) | Sideload iOS
 GBox | GBox (подписчик IPA) | Sideload iOS
 KSign | KSign (подписчик IPA) | Sideload iOS
+KravaSign | KravaSign (подписчик IPA) | Sideload iOS
 FlekSt0re | FlekSt0re (установка сторонних IPA) | Sideload iOS
 AltStore | AltStore (установка сторонних IPA) | Sideload iOS
 SideStore | SideStore (установка сторонних IPA) | Sideload iOS
 Sideloadly | Sideloadly (установка IPA с ПК) | Sideload iOS
-com.tigisoftware.Filza | Filza File Manager | Утилиты iOS
+Bullfrog | Bullfrog Assistant (подписчик IPA) | Sideload iOS
+MuffinStore | MuffinStore (установка IPA) | Sideload iOS
+iOSGods | iOSGods (сторонний магазин IPA) | Sideload iOS
+appdb | appdb (установка сторонних IPA) | Sideload iOS
+TuTuApp | TuTuApp (сторонний магазин IPA) | Sideload iOS
+ipawind | ipaWind (подписчик IPA) | Sideload iOS
+iThunder | iThunder (установщик IPA) | Sideload iOS
+
+[IOS:WARNING]
+# --- Вспомогательные утилиты iOS ---
+com.tigisoftware.Filza | Filza File Manager (доступ к ФС) | Утилиты iOS
+a-Shell | a-Shell (локальный терминал iOS) | Утилиты iOS
+Nugget | Nugget (модификация MobileGestalt) | Утилиты iOS
+SparseBox | SparseBox (модификация SparseRestore) | Утилиты iOS
 
 [IGNORE]
 # Строки-исключения (пропускаются сканером)

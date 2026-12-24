@@ -1,5 +1,8 @@
 package dev.meevals.checker
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -16,15 +19,15 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.meevals.checker.ui.CheckerScreen
 import dev.meevals.checker.ui.CheckerViewModel
-import dev.meevals.checker.ui.ExportFormat
 import dev.meevals.checker.ui.theme.CheckerTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val surfaceColor = Color.parseColor("#0F0F11")
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.BLACK),
-            navigationBarStyle = SystemBarStyle.dark(Color.BLACK),
+            statusBarStyle = SystemBarStyle.dark(surfaceColor),
+            navigationBarStyle = SystemBarStyle.dark(surfaceColor),
         )
 
         setContent {
@@ -36,7 +39,7 @@ class MainActivity : ComponentActivity() {
                     vm.ensureLoaded(this@MainActivity)
                 }
 
-                // Strictly "*/*" so users can pick any file format (zip, txt, log, json, gz, ips, plist, no extension)
+                // Strictly "*/*" so users can pick any file format (zip, tar.gz, txt, log, json, ips, plist, no extension)
                 val openFileLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument(),
                 ) { uri ->
@@ -67,6 +70,12 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent.createChooser(shareIntent, title))
                 }
 
+                fun copyToClipboard(label: String, text: String, toast: String) {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+                    vm.showToast(toast)
+                }
+
                 CheckerScreen(
                     state = state,
                     onSelectTab = vm::selectTab,
@@ -76,10 +85,24 @@ class MainActivity : ComponentActivity() {
                     onExportRulesTxt = {
                         shareFile(vm.exportRulesDbFile(this), "text/plain", "Экспорт rules_db.txt")
                     },
+                    onExportMiniDbTxt = {
+                        shareFile(vm.exportMiniDbFile(this), "text/plain", "Экспорт checks_db.txt")
+                    },
                     onSaveRulesTxt = { text -> vm.saveRulesDbText(this, text) },
                     onResetRulesTxt = { vm.resetRulesDbToDefault(this) },
                     onAddDbRule = { plat, sev, pat, desc, cat, regex ->
                         vm.addDbRule(this, plat, sev, pat, desc, cat, regex)
+                    },
+                    onDeleteDbRule = { pat -> vm.deleteDbRule(this, pat) },
+                    onAddIgnorePattern = { pat -> vm.addIgnorePattern(this, pat) },
+                    onCopySummary = {
+                        val summary = vm.buildChatSummary()
+                        if (summary != null) {
+                            copyToClipboard("report_summary", summary, "Итог скопирован в буфер")
+                        }
+                    },
+                    onCopyLine = { line ->
+                        copyToClipboard("log_line", line, "Строка скопирована")
                     },
                     onSelectFilter = vm::selectFilter,
                     onToggleDetector = vm::toggleDetectorExpanded,

@@ -49,21 +49,51 @@ class CustomRulesStore(context: Context) {
 
 class SavedChecksStore(context: Context) {
     private val dir = File(context.filesDir, "saved_checks").apply { mkdirs() }
+    val miniDbFile = File(context.filesDir, "checks_db.txt")
 
     fun loadAll(): List<AnalysisReport> {
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
+        val reports = files
+            .mapNotNull { f -> runCatching { ReportExporter.fromJson(f.readText()) }.getOrNull() }
+            .sortedByDescending { it.timestampMs }
+        syncMiniDbTxt(reports)
+        return reports
+    }
+
+    fun save(report: AnalysisReport) {
+        val safeId = report.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        File(dir, "$safeId.json").writeText(ReportExporter.toJson(report))
+        syncMiniDbTxt(loadAllInternal())
+    }
+
+    fun delete(reportId: String) {
+        val safeId = reportId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        File(dir, "$safeId.json").delete()
+        syncMiniDbTxt(loadAllInternal())
+    }
+
+    fun readMiniDbText(): String {
+        if (!miniDbFile.isFile) {
+            syncMiniDbTxt(loadAllInternal())
+        }
+        return runCatching { miniDbFile.readText() }.getOrDefault("# Мини-БД проверок пуста\n")
+    }
+
+    private fun loadAllInternal(): List<AnalysisReport> {
         val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
         return files
             .mapNotNull { f -> runCatching { ReportExporter.fromJson(f.readText()) }.getOrNull() }
             .sortedByDescending { it.timestampMs }
     }
 
-    fun save(report: AnalysisReport) {
-        val safeId = report.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        File(dir, "$safeId.json").writeText(ReportExporter.toJson(report))
-    }
-
-    fun delete(reportId: String) {
-        val safeId = reportId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        File(dir, "$safeId.json").delete()
+    private fun syncMiniDbTxt(reports: List<AnalysisReport>) {
+        val content = buildString {
+            appendLine("# Мини-БД проверок (checks_db.txt)")
+            appendLine("# Дата | Серийка | Устройство (ОС) | Статус | Найдено")
+            reports.forEach { rep ->
+                appendLine(ReportExporter.toMiniDbLine(rep))
+            }
+        }
+        runCatching { miniDbFile.writeText(content) }
     }
 }

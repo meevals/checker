@@ -1,6 +1,7 @@
 pub mod detectors;
 pub mod ffi;
 pub mod ingestion;
+pub mod ios_sysdiag;
 pub mod parsers;
 
 use std::path::Path;
@@ -68,7 +69,24 @@ where
 {
     let started = Instant::now();
     reset_parser_state();
-    on_progress("Detecting input format", 2);
+    on_progress("Определение формата файла", 2);
+
+    // Compile user custom rules once before streaming
+    let mut compiled_rules = Vec::with_capacity(custom_rules.len());
+    let mut compile_warnings = Vec::new();
+    for rule in custom_rules {
+        match CompiledRule::compile(rule.clone()) {
+            Ok(cr) => compiled_rules.push(cr),
+            Err(err) => compile_warnings.push(err),
+        }
+    }
+
+    // Fast single-pass path for Apple iOS / iPadOS sysdiagnose (.tar.gz)
+    if ios_sysdiag::is_ios_sysdiagnose_tar_gz(path) {
+        let mut report = ios_sysdiag::analyze_ios_sysdiagnose(path, &compiled_rules, on_progress)?;
+        report.ingestion_warnings.extend(compile_warnings);
+        return Ok(report);
+    }
 
     let mut source = open_source(path)?;
     let file_size = source.file_size_bytes();
@@ -81,15 +99,7 @@ where
         ingestion_warnings: source.ingestion_warnings().to_vec(),
         ..Default::default()
     };
-
-    // Compile user custom rules once before streaming
-    let mut compiled_rules = Vec::with_capacity(custom_rules.len());
-    for rule in custom_rules {
-        match CompiledRule::compile(rule.clone()) {
-            Ok(cr) => compiled_rules.push(cr),
-            Err(err) => parsed.ingestion_warnings.push(err),
-        }
-    }
+    parsed.ingestion_warnings.extend(compile_warnings);
 
     // 1. Read key FS/ snapshot files if present (bounded reads)
     if source.has_fs_snapshot() {
@@ -278,7 +288,7 @@ where
     };
 
     let serial = prop_opt(&["ro.serialno", "ro.boot.serialno", "ro.ril.oem.sno"])
-        .unwrap_or_else(|| "Не указан".into());
+        .unwrap_or_else(|| "Unknown".into());
 
     let firmware = vendor_profile
         .get_prop(&parsed.properties, "os_version_skin")
