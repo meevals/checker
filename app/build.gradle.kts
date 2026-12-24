@@ -12,15 +12,34 @@ android {
         applicationId = "dev.meevals"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.0"
+        versionCode = 10
+        versionName = "0.5.1"
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    val keystoreFile = keystorePath?.let { file(it) }?.takeIf { it.exists() }
+    val persistentSigning = if (keystoreFile != null) {
+        signingConfigs.create("release") {
+            storeFile = keystoreFile
+            storePassword = System.getenv("SIGNING_STORE_PASSWORD").orEmpty()
+            keyAlias = System.getenv("SIGNING_KEY_ALIAS").orEmpty()
+            keyPassword = System.getenv("SIGNING_KEY_PASSWORD").orEmpty()
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    } else {
+        signingConfigs.getByName("debug")
+    }
+
     buildTypes {
+        debug {
+            signingConfig = persistentSigning
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -28,8 +47,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Fallback debug signing for local/CI unsigned builds when keystore is not configured
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = persistentSigning
         }
     }
 
