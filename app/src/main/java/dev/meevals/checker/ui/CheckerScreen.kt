@@ -119,7 +119,6 @@ fun CheckerScreen(
     state: CheckerUiState,
     onSelectTab: (AppTab) -> Unit,
     onSelectScanPlatform: (RulePlatform?) -> Unit,
-    onToggleDeepUnifiedLogs: (Boolean) -> Unit,
     onPickFile: () -> Unit,
     onImportRulesTxt: () -> Unit,
     onExportRulesTxt: () -> Unit,
@@ -206,9 +205,7 @@ fun CheckerScreen(
                                     activeRulesCount = state.dbRules.size,
                                     savedChecks = state.savedChecks,
                                     selectedPlatform = state.scanPlatformFilter,
-                                    deepUnifiedLogs = state.deepUnifiedLogs,
                                     onSelectPlatform = onSelectScanPlatform,
-                                    onToggleDeepUnifiedLogs = onToggleDeepUnifiedLogs,
                                     onPickFile = onPickFile,
                                     onOpenRules = { onSelectTab(AppTab.RULES) },
                                     onOpenDb = { onSelectTab(AppTab.HISTORY) },
@@ -554,9 +551,7 @@ private fun ExpressiveHomeScreen(
     activeRulesCount: Int,
     savedChecks: List<AnalysisReport>,
     selectedPlatform: RulePlatform?,
-    deepUnifiedLogs: Boolean,
     onSelectPlatform: (RulePlatform?) -> Unit,
-    onToggleDeepUnifiedLogs: (Boolean) -> Unit,
     onPickFile: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenDb: () -> Unit,
@@ -647,35 +642,6 @@ private fun ExpressiveHomeScreen(
                             )
                         }
                     }
-                }
-
-                // Deep iOS UnifiedLogs (.tracev3) toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MonoPalette.SurfaceLow)
-                        .clickable { onToggleDeepUnifiedLogs(!deepUnifiedLogs) }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Глубокий скан .tracev3 (iOS)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MonoPalette.TextPrimary,
-                        )
-                        Text(
-                            text = "iCloud, DevMode и UnifiedLogs (+5 сек)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MonoPalette.TextMuted,
-                        )
-                    }
-                    Switch(
-                        checked = deepUnifiedLogs,
-                        onCheckedChange = onToggleDeepUnifiedLogs,
-                    )
                 }
 
                 Button(
