@@ -185,8 +185,10 @@ TrollHelperOTA | Помощник установки TrollStore | TrollStore
 wiki.qaq.TrollFools | Инжектор .dylib под TrollStore (TrollFools) | Инжект iOS
 TrollDecrypt | Дампер IPA под TrollStore | TrollStore
 tg.uicache | Системный оверлей / утилита UIcache | Инжект iOS
+tg.uicachedev | Запрещённый инструмент UIcache (tg.uicachedev) | Инжект iOS
 UIcache.app | Системный оверлей / утилита UIcache | Инжект iOS
 ch.xxtou.hudapp | Системный HUD-оверлей под TrollStore | Оверлеи iOS
+Lavochka | Запрещённый HUD-инжектор (Lavochka / FxL) | Инжект iOS
 com.brutaltrip | Запрещённое ПО (BrutalTrip) | Софт iOS
 com.mizzz.changer | Запрещённое ПО (MizzzChanger) | Софт iOS
 com.haoict.ResolutionSetterSwift | Изменение разрешения (ResolutionSetter) | Утилиты iOS
@@ -225,6 +227,7 @@ SideStore | SideStore (установка сторонних IPA) | Sideload iOS
 Sideloadly | Sideloadly (установка IPA с ПК) | Sideload iOS
 Bullfrog | Bullfrog Assistant (подписчик IPA) | Sideload iOS
 MuffinStore | MuffinStore (установка IPA) | Sideload iOS
+AppStore+ | Сторонний магазин приложений AppStore+ | Sideload iOS
 iOSGods | iOSGods (сторонний магазин IPA) | Sideload iOS
 appdb | appdb (установка сторонних IPA) | Sideload iOS
 TuTuApp | TuTuApp (сторонний магазин IPA) | Sideload iOS
@@ -234,6 +237,7 @@ iThunder | iThunder (установщик IPA) | Sideload iOS
 [IOS:WARNING]
 # --- Вспомогательные утилиты iOS ---
 com.tigisoftware.Filza | Filza File Manager (доступ к ФС) | Утилиты iOS
+DigiDNA.iMazing | Подключение ПК-утилиты iMazing (возможна подмена sysdiagnose) | Sideload iOS
 a-Shell | a-Shell (локальный терминал iOS) | Утилиты iOS
 Nugget | Nugget (модификация MobileGestalt) | Утилиты iOS
 SparseBox | SparseBox (модификация SparseRestore) | Утилиты iOS

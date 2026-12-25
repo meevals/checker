@@ -117,6 +117,7 @@ pub fn read_tar_gz_lines_window(
 struct IosPassport {
     model_id: Option<String>,
     serial: Option<String>,
+    udid: Option<String>,
     region: Option<String>,
     product_name: Option<String>,
     os_version: Option<String>,
@@ -124,9 +125,14 @@ struct IosPassport {
     kernel: Option<String>,
     dev_mode: Option<bool>,
     dump_timestamp: Option<String>,
+    outer_dump_timestamp: Option<String>,
     factory_reset_ts: Option<String>,
     earliest_lockdown_ts: Option<String>,
     ota_update_ts: Option<String>,
+    apple_id_alt_dsid: Option<String>,
+    icloud_circle_gen: Option<String>,
+    icloud_trusted_count: Option<usize>,
+    icloud_peers: Vec<String>,
 }
 
 #[derive(Default)]
@@ -169,6 +175,9 @@ where
     let mut ar = Archive::new(gz);
 
     let mut passport = IosPassport::default();
+    if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+        passport.outer_dump_timestamp = extract_sysdiag_folder_timestamp(fname);
+    }
     let mut total_lines: u64 = 0;
     let mut warnings: Vec<String> = Vec::new();
 
@@ -330,6 +339,38 @@ where
                     }
                 }
             }
+            continue;
+        }
+        if norm.ends_with("ioreg/IOService.txt") && passport.udid.is_none() {
+            let mut reader = BufReader::with_capacity(64 * 1024, entry);
+            let mut buf = Vec::with_capacity(1024);
+            while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                total_lines += 1;
+                if buf.windows(14).any(|w| w.eq_ignore_ascii_case(b"uniquedeviceid")) {
+                    let line = String::from_utf8_lossy(&buf);
+                    if let Some(udid) = parse_ioservice_udid_line(&line) {
+                        passport.udid = Some(udid);
+                        break;
+                    }
+                }
+                buf.clear();
+            }
+            continue;
+        }
+        if norm.ends_with("/security-sysdiagnose.txt") || norm == "security-sysdiagnose.txt" {
+            let mut raw = Vec::with_capacity(size.min(8 * 1024 * 1024) as usize);
+            let _ = (&mut entry).take(8 * 1024 * 1024).read_to_end(&mut raw);
+            let txt = String::from_utf8_lossy(&raw);
+            total_lines += txt.lines().count() as u64;
+            parse_security_sysdiagnose(&txt, &mut passport);
+            continue;
+        }
+        if norm.ends_with("/otctl_status.txt") || norm == "otctl_status.txt" {
+            let mut raw = Vec::with_capacity(size.min(512 * 1024) as usize);
+            let _ = (&mut entry).take(512 * 1024).read_to_end(&mut raw);
+            let txt = String::from_utf8_lossy(&raw);
+            total_lines += txt.lines().count() as u64;
+            parse_otctl_status(&txt, &mut passport);
             continue;
         }
 
@@ -547,9 +588,40 @@ where
         visibility_limitations: "Источник: logs/MobileInstallation/mobile_installation.log.*".into(),
     });
 
-    // 5. Device Accounts, iCloud Linked Devices, Telegram & Factory Reset / First Boot
+    // 4.5. Anti-tamper check: outer filename timestamp vs inner sysdiagnose folder timestamp (iMazing rename bypass)
+    if let (Some(outer_ts), Some(inner_ts)) = (
+        passport.outer_dump_timestamp.as_deref(),
+        passport.dump_timestamp.as_deref(),
+    ) {
+        if outer_ts != inner_ts {
+            detectors.push(DetectorResult {
+                id: "dump_integrity".into(),
+                title: "Целостность sysdiagnose (антиподмена)".into(),
+                status: FindingStatus::Warning,
+                summary: format!(
+                    "Имя файла ({outer_ts}) не совпадает с внутренней папкой ({inner_ts}) — возможна подмена через iMazing"
+                ),
+                evidence: vec![EvidenceItem::new(
+                    "Несовпадение даты архива и внутренней папки",
+                    format!("Файл: {outer_ts} ≠ Внутри tar: {inner_ts}"),
+                    "Признак переименованного или заранее подготовленного sysdiagnose (обход через iMazing).",
+                )],
+                visibility_limitations: "Сравнение имени архива с корневой папкой sysdiagnose_YYYY.MM.DD_HH-MM-SS внутри tar.".into(),
+            });
+        }
+    }
+
+    // 5. Device Accounts, iCloud Linked Devices, UDID, Telegram & Factory Reset / First Boot
     {
         let mut acc_evidence: Vec<EvidenceItem> = Vec::new();
+        if let Some(ref udid) = passport.udid {
+            acc_evidence.push(EvidenceItem::new(
+                "UDID устройства",
+                udid.clone(),
+                "Уникальный идентификатор iOS-устройства из ioreg/IOService.txt (для проверки сертификатов).",
+            ));
+        }
+
         if let Some(ref reset_ts) = passport.factory_reset_ts {
             let ota = passport
                 .ota_update_ts
@@ -569,34 +641,53 @@ where
             ));
         }
 
-        if deep_unified_logs {
-            let icloud_status = if ula_summary.icloud_active || !ula_summary.icloud_devices.is_empty() {
-                "Привязан (активные события iCloud / IDS / Rapport)"
-            } else {
-                "Нет активных событий в .tracev3 (или скрыто <private>)"
-            };
-            let linked = if ula_summary.icloud_devices.is_empty() {
-                "Привязанные устройства не засвечены в открытом виде".to_string()
-            } else {
+        // Merge linked devices from security-sysdiagnose.txt, otctl_status.txt, and .tracev3
+        let mut all_linked: Vec<String> = passport.icloud_peers.clone();
+        for d in &ula_summary.icloud_devices {
+            if !all_linked.iter().any(|x| x.contains(d.as_str())) {
+                all_linked.push(d.clone());
+            }
+        }
+
+        let icloud_attached = passport.apple_id_alt_dsid.is_some()
+            || passport.icloud_circle_gen.is_some()
+            || !passport.icloud_peers.is_empty()
+            || ula_summary.icloud_active
+            || !ula_summary.icloud_devices.is_empty();
+
+        let mut icloud_header_parts: Vec<String> = Vec::new();
+        if icloud_attached {
+            icloud_header_parts.push("Привязан (Apple ID активен)".into());
+        } else {
+            icloud_header_parts.push("Не обнаружен в security-sysdiagnose / otctl".into());
+        }
+        if let Some(ref dsid) = passport.apple_id_alt_dsid {
+            icloud_header_parts.push(format!("altDSID: {dsid}"));
+        }
+        if let Some(ref gen) = passport.icloud_circle_gen {
+            icloud_header_parts.push(format!("круг от {gen}"));
+        }
+        if let Some(cnt) = passport.icloud_trusted_count {
+            icloud_header_parts.push(format!("доверенных устройств: {cnt}"));
+        }
+        acc_evidence.push(EvidenceItem::new(
+            "Статус iCloud / Apple ID",
+            icloud_header_parts.join(" · "),
+            if deep_unified_logs {
                 format!(
-                    "Устройства в связке ({}): {}",
-                    ula_summary.icloud_devices.len(),
-                    ula_summary
-                        .icloud_devices
-                        .iter()
-                        .take(12)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            };
-            acc_evidence.push(EvidenceItem::new(
-                "iCloud и привязанные устройства",
-                format!("{icloud_status} · {linked}"),
-                format!(
-                    "Извлечено из UnifiedLogs (.tracev3, просканировано {} записей).",
+                    "Источники: security-sysdiagnose.txt, otctl_status.txt и UnifiedLogs (.tracev3, {} записей).",
                     ula_summary.entries_scanned
-                ),
+                )
+            } else {
+                "Источники: security-sysdiagnose.txt (All values in decoded form) и otctl_status.txt.".into()
+            },
+        ));
+
+        if !all_linked.is_empty() {
+            acc_evidence.push(EvidenceItem::new(
+                format!("Привязанные устройства Apple ID ({})", all_linked.len()),
+                all_linked.join("\n"),
+                "Список устройств в круге Apple ID / iCloud (имя, тип, билд iOS, серийный номер и статус √ активно / — вышло).",
             ));
         }
 
@@ -615,15 +706,26 @@ where
             ));
         }
 
-        let total_unique = ula_summary.emails.len() + ula_summary.telegram_hits.len();
+        let apple_id_count = usize::from(icloud_attached);
+        let total_unique = apple_id_count + ula_summary.emails.len() + ula_summary.telegram_hits.len();
+        let mut count_parts: Vec<String> = Vec::new();
+        if icloud_attached {
+            count_parts.push("Apple ID / iCloud: 1".into());
+        }
+        if !ula_summary.emails.is_empty() {
+            count_parts.push(format!("Почт: {}", ula_summary.emails.len()));
+        }
+        if !ula_summary.telegram_hits.is_empty() {
+            count_parts.push(format!("Telegram: {}", ula_summary.telegram_hits.len()));
+        }
         acc_evidence.push(EvidenceItem::new(
-            format!("Всего уникальных аккаунтов в логах: {total_unique}"),
-            if total_unique == 0 {
-                "На iOS личные поля аккаунтов Apple маскирует как <private>".into()
+            format!("Всего уникальных аккаунтов: {total_unique}"),
+            if count_parts.is_empty() {
+                "На iOS открытых аккаунтов в дампе не обнаружено".into()
             } else {
-                format!("Почт: {}, Telegram: {}", ula_summary.emails.len(), ula_summary.telegram_hits.len())
+                count_parts.join(" · ")
             },
-            "Суммарное количество уникальных аккаунтов без повторений.",
+            "Суммарное количество уникальных аккаунтов без повторений (Apple ID + почты + Telegram).",
         ));
 
         detectors.push(DetectorResult {
@@ -637,10 +739,10 @@ where
                     .as_deref()
                     .or(passport.earliest_lockdown_ts.as_deref())
                     .unwrap_or("не определено"),
-                ula_summary.icloud_devices.len()
+                all_linked.len()
             ),
             evidence: acc_evidence,
-            visibility_limitations: "Источники: lockdownd.log, OTAUpdateLogs и UnifiedLogs (.tracev3).".into(),
+            visibility_limitations: "Источники: security-sysdiagnose.txt, otctl_status.txt, IOService.txt, lockdownd.log и UnifiedLogs (.tracev3).".into(),
         });
     }
 
@@ -1257,6 +1359,225 @@ fn parse_system_version_plist(xml: &str, passport: &mut IosPassport) {
                 _ => {}
             }
             last_key = None;
+        }
+    }
+}
+
+fn parse_ioservice_udid_line(line: &str) -> Option<String> {
+    let idx = line.to_ascii_lowercase().find("uniquedeviceid")?;
+    let after = &line[idx + "uniquedeviceid".len()..];
+    let eq = after.find('=')?;
+    let val = after[eq + 1..].trim().trim_matches('"').trim();
+    let clean: String = val
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+        .collect();
+    if clean.len() >= 20 && clean.len() <= 60 {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+fn extract_bracket_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let marker = format!("[{key}:");
+    let start = line.find(&marker)? + marker.len();
+    let rest = &line[start..];
+    let end = rest.find(']')?;
+    let val = rest[..end].trim();
+    if val.is_empty() || val.eq_ignore_ascii_case("unknown") {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+fn parse_security_sysdiagnose(txt: &str, passport: &mut IosPassport) {
+    let section = match txt.find("All values in decoded form") {
+        Some(idx) => &txt[idx..],
+        None => return,
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for line in section.lines().take(500) {
+        let t = line.trim();
+        if passport.icloud_circle_gen.is_none() {
+            if let Some(pos) = t.find("gen:'[") {
+                let rest = &t[pos + 6..];
+                if let Some(end) = rest.find(']') {
+                    let g = rest[..end].trim();
+                    if !g.is_empty() {
+                        passport.icloud_circle_gen = Some(g.to_string());
+                    }
+                }
+            }
+        }
+        if t.starts_with("<PI@") {
+            let name = extract_bracket_field(t, "name").unwrap_or("Устройство");
+            let dev_type = extract_bracket_field(t, "type");
+            let os = extract_bracket_field(t, "os");
+            let serial = extract_bracket_field(t, "serial");
+            let active = t.ends_with('√') || t.contains(" √");
+            let status_tag = if active { "Активно" } else { "Вышло / архив" };
+
+            let mut parts: Vec<String> = vec![name.to_string()];
+            if let Some(dt) = dev_type {
+                if !name.eq_ignore_ascii_case(dt) {
+                    parts.push(dt.to_string());
+                }
+            }
+            if let Some(o) = os {
+                parts.push(format!("iOS build {o}"));
+            }
+            if let Some(sn) = serial {
+                parts.push(format!("SN: {sn}"));
+            }
+            let entry = format!("{} [{}]", parts.join(" · "), status_tag);
+            if seen.insert(entry.clone()) && !passport.icloud_peers.contains(&entry) {
+                passport.icloud_peers.push(entry);
+            }
+        }
+    }
+}
+
+fn extract_json_str_val<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let pos = line.find(&needle)?;
+    let after = &line[pos + needle.len()..];
+    let colon = after.find(':')?;
+    let rest = after[colon + 1..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let val = rest[..end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+fn parse_otctl_status(txt: &str, passport: &mut IosPassport) {
+    // 1. activeAccount altDSID
+    if passport.apple_id_alt_dsid.is_none() {
+        if let Some(pos) = txt.find("altDSID:") {
+            let rest = &txt[pos + "altDSID:".len()..];
+            let id: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            if id.len() >= 8 {
+                passport.apple_id_alt_dsid = Some(id);
+            }
+        }
+    }
+
+    // 2. Count machineIDsAllowed entries
+    if let Some(pos) = txt.find("\"machineIDsAllowed\"") {
+        let rest = &txt[pos..];
+        if let (Some(lb), Some(rb)) = (rest.find('['), rest.find(']')) {
+            if rb > lb {
+                let inner = &rest[lb + 1..rb];
+                let count = inner
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.starts_with('"') && l.len() > 6)
+                    .count();
+                if count > 0 {
+                    passport.icloud_trusted_count = Some(count);
+                }
+            }
+        }
+    }
+
+    // 3. Extract any peer model_id + os_version + device_name + serial_number from `peers` array
+    if let Some(pos) = txt.find("\"peers\"") {
+        let rest = &txt[pos..];
+        if let Some(lb) = rest.find('[') {
+            // Find matching closing bracket at depth 0
+            let mut depth = 0i32;
+            let mut end_idx = None;
+            for (i, ch) in rest[lb..].char_indices() {
+                match ch {
+                    '[' => depth += 1,
+                    ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end_idx = Some(lb + i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(end) = end_idx {
+                let peers_block = &rest[lb + 1..end];
+                let mut cur_model: Option<String> = None;
+                let mut cur_os: Option<String> = None;
+                let mut cur_name: Option<String> = None;
+                let mut cur_serial: Option<String> = None;
+                let flush_peer = |m: &mut Option<String>,
+                                  o: &mut Option<String>,
+                                  n: &mut Option<String>,
+                                  s: &mut Option<String>,
+                                  out: &mut Vec<String>| {
+                    if m.is_some() || s.is_some() {
+                        let mut parts: Vec<String> = Vec::new();
+                        if let Some(name) = n.take() {
+                            parts.push(name);
+                        }
+                        if let Some(mid) = m.take() {
+                            let friendly = map_apple_model(&mid);
+                            if friendly != "Apple Device" {
+                                parts.push(format!("{friendly} ({mid})"));
+                            } else {
+                                parts.push(mid);
+                            }
+                        }
+                        if let Some(os) = o.take() {
+                            parts.push(os);
+                        }
+                        if let Some(sn) = s.take() {
+                            parts.push(format!("SN: {sn}"));
+                        }
+                        let entry = format!("{} [Octagon Peer]", parts.join(" · "));
+                        if !out.contains(&entry) {
+                            out.push(entry);
+                        }
+                    } else {
+                        *n = None;
+                        *o = None;
+                    }
+                };
+                for line in peers_block.lines() {
+                    if line.contains("\"peerID\"") {
+                        flush_peer(
+                            &mut cur_model,
+                            &mut cur_os,
+                            &mut cur_name,
+                            &mut cur_serial,
+                            &mut passport.icloud_peers,
+                        );
+                    }
+                    if let Some(v) = extract_json_str_val(line, "model_id") {
+                        cur_model = Some(v.to_string());
+                    }
+                    if let Some(v) = extract_json_str_val(line, "os_version") {
+                        cur_os = Some(v.to_string());
+                    }
+                    if let Some(v) = extract_json_str_val(line, "device_name") {
+                        cur_name = Some(v.to_string());
+                    }
+                    if let Some(v) = extract_json_str_val(line, "serial_number") {
+                        cur_serial = Some(v.to_string());
+                    }
+                }
+                flush_peer(
+                    &mut cur_model,
+                    &mut cur_os,
+                    &mut cur_name,
+                    &mut cur_serial,
+                    &mut passport.icloud_peers,
+                );
+            }
         }
     }
 }
