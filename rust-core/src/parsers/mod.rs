@@ -59,10 +59,26 @@ pub struct ParsedBugreport {
     pub sections_seen: BTreeSet<String>,
     pub accounts: BTreeSet<(String, String)>,
     pub boot_count: Option<u32>,
+    pub app_usage: HashMap<String, AppUsageRecord>,
     pub total_lines: u64,
     pub has_fs_snapshot: bool,
     pub fs_entry_paths: Vec<String>,
     pub ingestion_warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AppUsageSession {
+    pub start: String,
+    pub end: String,
+    pub duration_secs: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AppUsageRecord {
+    pub total_secs: u64,
+    pub last_used: Option<String>,
+    pub open_since: Option<String>,
+    pub sessions: Vec<AppUsageSession>,
 }
 
 const TRACKED_DANGEROUS_PERMS: &[&str] = &[
@@ -172,6 +188,17 @@ impl ParsedBugreport {
                     self.boot_count = Some(n);
                 }
             }
+        }
+
+        // Capture Android usagestats (app foreground totals + open/close sessions)
+        if line.contains("totalTimeUsed=")
+            || line.contains("type=ACTIVITY_RESUMED")
+            || line.contains("type=ACTIVITY_PAUSED")
+            || line.contains("type=ACTIVITY_STOPPED")
+            || line.contains("type=MOVE_TO_FOREGROUND")
+            || line.contains("type=MOVE_TO_BACKGROUND")
+        {
+            parse_android_usagestats_line(line, &mut self.app_usage);
         }
 
         // Capture full kernel version from header or kernel log
@@ -318,5 +345,171 @@ impl ParsedBugreport {
                 artifacts::scan_line(file, line_num, line, &mut self.artifact_hits);
             }
         }
+    }
+}
+
+fn is_noisy_android_usage_pkg(pkg: &str) -> bool {
+    pkg.is_empty()
+        || pkg == "android"
+        || pkg.starts_with("com.android.systemui")
+        || pkg.starts_with("com.android.launcher")
+        || pkg.starts_with("com.android.permissioncontroller")
+        || pkg.starts_with("com.android.providers.")
+        || pkg.starts_with("com.android.adservices")
+        || pkg.starts_with("com.android.healthconnect")
+        || pkg.starts_with("com.android.incallui")
+        || pkg.starts_with("com.android.phone")
+        || pkg.starts_with("com.android.server.")
+        || pkg.starts_with("com.google.android.gms")
+        || pkg.starts_with("com.google.android.gsf")
+        || pkg.starts_with("com.google.android.ext.")
+        || pkg.starts_with("com.google.android.inputmethod")
+        || pkg.starts_with("com.oplus.")
+        || pkg.starts_with("com.coloros.")
+        || pkg.starts_with("com.heytap.")
+        || pkg.starts_with("com.miui.home")
+        || pkg.starts_with("com.miui.securitycenter")
+        || pkg.starts_with("com.miui.system")
+        || pkg.starts_with("com.qualcomm.")
+        || pkg.starts_with("com.mediatek.")
+}
+
+fn extract_kv_token<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let pos = line.find(key)?;
+    let rest = &line[pos + key.len()..];
+    if let Some(after_q) = rest.strip_prefix('"') {
+        let end = after_q.find('"')?;
+        Some(&after_q[..end])
+    } else {
+        rest.split_whitespace().next()
+    }
+}
+
+fn parse_hms_duration_secs(s: &str) -> u64 {
+    let mut total: u64 = 0;
+    let mut rest = s.trim();
+    if let Some((days_str, after_d)) = rest.split_once('d') {
+        if let Ok(d) = days_str.trim().parse::<u64>() {
+            total += d * 86_400;
+        }
+        rest = after_d.trim();
+    }
+    let parts: Vec<u64> = rest
+        .split(':')
+        .filter_map(|p| p.trim().parse::<u64>().ok())
+        .collect();
+    match parts.len() {
+        3 => total + parts[0] * 3600 + parts[1] * 60 + parts[2],
+        2 => total + parts[0] * 60 + parts[1],
+        1 => total + parts[0],
+        _ => total,
+    }
+}
+
+/// Parses `"YYYY-MM-DD HH:MM:SS"` into seconds since epoch (approximate monotonic for diffing).
+fn parse_ymd_hms_secs(ts: &str) -> Option<i64> {
+    let b = ts.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let y: i64 = ts[0..4].parse().ok()?;
+    let m: i64 = ts[5..7].parse().ok()?;
+    let d: i64 = ts[8..10].parse().ok()?;
+    let hh: i64 = ts[11..13].parse().ok()?;
+    let mm: i64 = ts[14..16].parse().ok()?;
+    let ss: i64 = ts[17..19].parse().ok()?;
+    let days = y * 365 + (y / 4) + m * 31 + d;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+fn parse_android_usagestats_line(line: &str, map: &mut HashMap<String, AppUsageRecord>) {
+    let Some(pkg) = extract_kv_token(line, "package=") else {
+        return;
+    };
+    if is_noisy_android_usage_pkg(pkg) || map.len() > 600 && !map.contains_key(pkg) {
+        return;
+    }
+
+    if let Some(dur_str) = extract_kv_token(line, "totalTimeUsed=") {
+        let secs = parse_hms_duration_secs(dur_str);
+        let last_used = extract_kv_token(line, "lastTimeUsed=")
+            .filter(|t| !t.starts_with("1970-01-01") && t.len() >= 10);
+        if secs == 0 && last_used.is_none() {
+            return;
+        }
+        let rec = map.entry(pkg.to_string()).or_default();
+        if secs > rec.total_secs {
+            rec.total_secs = secs;
+        }
+        if let Some(lu) = last_used {
+            let replace = rec
+                .last_used
+                .as_deref()
+                .map(|cur| lu > cur)
+                .unwrap_or(true);
+            if replace {
+                rec.last_used = Some(lu.to_string());
+            }
+        }
+        return;
+    }
+
+    let Some(ts) = extract_kv_token(line, "time=") else {
+        return;
+    };
+    if ts.len() < 19 {
+        return;
+    }
+    if line.contains("type=ACTIVITY_RESUMED") || line.contains("type=MOVE_TO_FOREGROUND") {
+        let rec = map.entry(pkg.to_string()).or_default();
+        if rec.open_since.is_none() {
+            rec.open_since = Some(ts.to_string());
+        }
+        let replace = rec.last_used.as_deref().map(|cur| ts > cur).unwrap_or(true);
+        if replace {
+            rec.last_used = Some(ts.to_string());
+        }
+    } else if line.contains("type=ACTIVITY_PAUSED")
+        || line.contains("type=ACTIVITY_STOPPED")
+        || line.contains("type=MOVE_TO_BACKGROUND")
+    {
+        if let Some(rec) = map.get_mut(pkg) {
+            if let Some(start_ts) = rec.open_since.take() {
+                if let (Some(s0), Some(s1)) = (parse_ymd_hms_secs(&start_ts), parse_ymd_hms_secs(ts)) {
+                    let diff = (s1 - s0).max(0) as u64;
+                    if diff >= 2 && diff <= 86_400 {
+                        if rec.sessions.len() >= 30 {
+                            rec.sessions.remove(0);
+                        }
+                        rec.sessions.push(AppUsageSession {
+                            start: start_ts,
+                            end: ts.to_string(),
+                            duration_secs: diff,
+                        });
+                        if rec.total_secs == 0 {
+                            rec.total_secs += diff;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn format_duration_human(secs: u64) -> String {
+    if secs >= 3600 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        format!("{h}ч {m}м")
+    } else if secs >= 60 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s > 0 {
+            format!("{m}м {s}с")
+        } else {
+            format!("{m}м")
+        }
+    } else {
+        format!("{secs}с")
     }
 }

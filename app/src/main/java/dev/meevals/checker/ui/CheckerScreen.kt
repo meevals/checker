@@ -230,14 +230,7 @@ fun CheckerScreen(
 
                         AppTab.LOGS -> {
                             when {
-                                state.isAnalyzing -> ExpressiveWavyScanOverlay(
-                                    stage = state.progressStage,
-                                    percent = state.progressPercent,
-                                )
-                                state.report == null -> LogsEmptyState(
-                                    onPickFile = onPickFile,
-                                )
-                                else -> ExpressiveLogsTab(
+                                state.report != null -> ExpressiveAppUsageTab(
                                     report = state.report,
                                     canJumpToSource = state.canJumpToSourceFile,
                                     selectedFilter = state.selectedFilter,
@@ -245,6 +238,48 @@ fun CheckerScreen(
                                     onSelectFilter = onSelectFilter,
                                     onToggleDetector = onToggleDetector,
                                     onJumpToLine = onJumpToLine,
+                                    onCopyText = onCopyLine,
+                                )
+                                state.isAnalyzing -> Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(MonoPalette.SurfaceContainer)
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            text = "Идёт анализ дампа (${state.progressPercent}%)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MonoPalette.TextPrimary,
+                                        )
+                                        Text(
+                                            text = "Аналитика приложений появится сразу после завершения скана.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MonoPalette.TextSecondary,
+                                        )
+                                        Button(
+                                            onClick = { onSelectTab(AppTab.OVERVIEW) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MonoPalette.SecondaryContainer,
+                                                contentColor = MonoPalette.OnSecondaryContainer,
+                                            ),
+                                        ) {
+                                            Text("К прогрессу", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                else -> LogsEmptyState(
+                                    onPickFile = onPickFile,
                                 )
                             }
                         }
@@ -333,7 +368,7 @@ private fun ExpressiveTopHeader(
 ) {
     val subtitle = when (activeTab) {
         AppTab.OVERVIEW -> "Офлайн · iOS и Android"
-        AppTab.LOGS -> "Все модули проверки"
+        AppTab.LOGS -> "Аналитика приложений"
         AppTab.RULES -> "База правил (rules_db.txt)"
         AppTab.HISTORY -> "Мини-БД (checks_db.txt)"
     }
@@ -425,7 +460,7 @@ private fun ExpressiveFloatingDock(
             ) {
                 val tabs = listOf(
                     AppTab.OVERVIEW to "Обзор",
-                    AppTab.LOGS to "Логи",
+                    AppTab.LOGS to "Софт",
                     AppTab.RULES to "База",
                     AppTab.HISTORY to "БД",
                 )
@@ -1599,6 +1634,420 @@ private fun ExpressiveFindingCard(
                         fontWeight = FontWeight.Medium,
                         color = if (canJumpToSource) MonoPalette.OnSecondaryContainer else MonoPalette.TextMuted,
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExpressiveAppUsageTab(
+    report: AnalysisReport,
+    canJumpToSource: Boolean,
+    selectedFilter: FindingStatus?,
+    expandedIds: Set<String>,
+    onSelectFilter: (FindingStatus?) -> Unit,
+    onToggleDetector: (String) -> Unit,
+    onJumpToLine: (String, Long) -> Unit,
+    onCopyText: (String) -> Unit,
+) {
+    var subTab by remember(report.id) { mutableStateOf(0) } // 0 = Приложения, 1 = Модули
+    var search by remember(report.id) { mutableStateOf("") }
+    var selectedApp by remember(report.id) { mutableStateOf<EvidenceItem?>(null) }
+
+    val usageDetector = remember(report) {
+        report.detectors.firstOrNull { it.id == "app_usage_analytics" }
+    }
+    val allApps = remember(usageDetector) { usageDetector?.evidence.orEmpty() }
+    val filteredApps = remember(allApps, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) allApps else allApps.filter { item ->
+            item.label.lowercase().contains(q) || item.observed.lowercase().contains(q)
+        }
+    }
+
+    if (selectedApp != null) {
+        val app = selectedApp!!
+        val parts = app.label.split("|", limit = 2)
+        val displayName = parts.getOrNull(0).orEmpty().ifBlank { app.label }
+        val pkgName = parts.getOrNull(1).orEmpty().ifBlank { displayName }
+        val detailLines = remember(app) {
+            app.rationale.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        val metaLines = remember(detailLines) { detailLines.filter { !it.startsWith("•") && !it.endsWith(":") } }
+        val sessionHeader = remember(detailLines) { detailLines.firstOrNull { it.endsWith(":") } }
+        val sessionLines = remember(detailLines) { detailLines.filter { it.startsWith("•") } }
+
+        ModalBottomSheet(
+            onDismissRequest = { selectedApp = null },
+            containerColor = MonoPalette.SurfaceContainer,
+            contentColor = MonoPalette.TextPrimary,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MonoPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onCopyText(pkgName) }
+                                .padding(vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = pkgName,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MonoPalette.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "Копировать пакет",
+                                tint = MonoPalette.TextMuted,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                    IconButton(onClick = { selectedApp = null }) {
+                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = MonoPalette.TextSecondary)
+                    }
+                }
+
+                // Meta summary box
+                if (metaLines.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MonoPalette.SurfaceLow)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        metaLines.forEach { line ->
+                            val kv = line.split(":", limit = 2)
+                            if (kv.size == 2) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = kv[0].trim(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MonoPalette.TextMuted,
+                                    )
+                                    Text(
+                                        text = kv[1].trim(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MonoPalette.TextPrimary,
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MonoPalette.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Sessions / Daily timeline list
+                if (sessionLines.isNotEmpty()) {
+                    Text(
+                        text = sessionHeader ?: "Сессии и активность",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MonoPalette.TextSecondary,
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 280.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MonoPalette.SurfaceLow),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        itemsIndexed(sessionLines, key = { idx, _ -> idx }) { _, sLine ->
+                            val clean = sLine.removePrefix("•").trim()
+                            Text(
+                                text = clean,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = MonoPalette.TextPrimary,
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MonoPalette.SurfaceLow)
+                            .padding(14.dp),
+                    ) {
+                        Text(
+                            text = "Подробные сессии за последние 24ч отсутствуют в дампе — доступно только суммарное время.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MonoPalette.TextMuted,
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = { onCopyText(pkgName) },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MonoPalette.Primary,
+                        contentColor = MonoPalette.OnPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Копировать пакет", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Sub-tab segmented switcher: Приложения | Модули
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(CircleShape)
+                .background(MonoPalette.SurfaceContainer)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val tabs = listOf(
+                0 to "Приложения (${allApps.size})",
+                1 to "Модули (${report.detectors.size})",
+            )
+            tabs.forEach { (idx, title) ->
+                val active = subTab == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(if (active) MonoPalette.Primary else Color.Transparent)
+                        .clickable { subTab = idx }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) MonoPalette.OnPrimary else MonoPalette.TextSecondary,
+                    )
+                }
+            }
+        }
+
+        if (subTab == 1) {
+            ExpressiveLogsTab(
+                report = report,
+                canJumpToSource = canJumpToSource,
+                selectedFilter = selectedFilter,
+                expandedIds = expandedIds,
+                onSelectFilter = onSelectFilter,
+                onToggleDetector = onToggleDetector,
+                onJumpToLine = onJumpToLine,
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Search by package or app name
+                item(key = "usage_search") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .clip(CircleShape)
+                            .background(MonoPalette.SurfaceHigh)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = MonoPalette.TextMuted, modifier = Modifier.size(18.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (search.isEmpty()) {
+                                Text("Поиск по пакету или названию…", style = MaterialTheme.typography.bodySmall, color = MonoPalette.TextMuted)
+                            }
+                            BasicTextField(
+                                value = search,
+                                onValueChange = { search = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = MonoPalette.TextPrimary, fontSize = 13.sp, fontFamily = FontFamily.Monospace),
+                                cursorBrush = SolidColor(MonoPalette.Primary),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (search.isNotEmpty()) {
+                            IconButton(onClick = { search = "" }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Очистить", tint = MonoPalette.TextMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Summary header card
+                if (usageDetector != null) {
+                    item(key = "usage_summary") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(MonoPalette.SurfaceContainer)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = usageDetector.summary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MonoPalette.TextPrimary,
+                                )
+                                Text(
+                                    text = "Нажми на приложение для сессий и дат",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MonoPalette.TextMuted,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filteredApps.isEmpty()) {
+                    item(key = "usage_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(MonoPalette.SurfaceContainer)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (allApps.isEmpty()) {
+                                    "В этом дампе нет секции usagestats / BatteryUISysdiagnose."
+                                } else {
+                                    "По запросу ничего не найдено."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MonoPalette.TextSecondary,
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = filteredApps,
+                        key = { idx, it -> "${it.label}_$idx" },
+                        contentType = { _, _ -> "app_usage_row" },
+                    ) { idx, item ->
+                        val parts = item.label.split("|", limit = 2)
+                        val displayName = parts.getOrNull(0).orEmpty().ifBlank { item.label }
+                        val pkgName = parts.getOrNull(1).orEmpty().ifBlank { displayName }
+                        val primaryDuration = item.observed.substringBefore(" · ").trim()
+                        val subInfo = item.observed.substringAfter(" · ", "").trim()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(groupItemShape(idx, filteredApps.size))
+                                .background(MonoPalette.SurfaceContainer)
+                                .clickable { selectedApp = item }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MonoPalette.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = pkgName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MonoPalette.TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (subInfo.isNotEmpty()) {
+                                    Text(
+                                        text = subInfo,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = MonoPalette.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MonoPalette.SecondaryContainer)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = primaryDuration,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MonoPalette.OnSecondaryContainer,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

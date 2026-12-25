@@ -366,6 +366,87 @@ where
             });
         }
 
+        // App usage analytics (top 80 apps sorted by total foreground time, with open/close sessions)
+        if !parsed.app_usage.is_empty() {
+            let mut usage_list: Vec<(&String, &parsers::AppUsageRecord)> = parsed
+                .app_usage
+                .iter()
+                .filter(|(_, r)| r.total_secs > 0 || !r.sessions.is_empty())
+                .collect();
+            usage_list.sort_by(|a, b| {
+                b.1.total_secs
+                    .cmp(&a.1.total_secs)
+                    .then_with(|| b.1.sessions.len().cmp(&a.1.sessions.len()))
+            });
+            let total_screen_secs: u64 = usage_list.iter().map(|(_, r)| r.total_secs).sum();
+            let usage_items: Vec<EvidenceItem> = usage_list
+                .into_iter()
+                .take(80)
+                .map(|(pkg, rec)| {
+                    let dur_human = parsers::format_duration_human(rec.total_secs);
+                    let sess_info = if rec.sessions.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {} сессий", rec.sessions.len())
+                    };
+                    let last_info = rec
+                        .last_used
+                        .as_deref()
+                        .map(|t| format!(" · Посл.: {t}"))
+                        .unwrap_or_default();
+
+                    let mut details = Vec::new();
+                    if let Some(pinfo) = parsed.package_meta.get(pkg) {
+                        if let Some(ref fi) = pinfo.first_install_time {
+                            details.push(format!("Установлено: {fi}"));
+                        }
+                    }
+                    if let Some(ref lu) = rec.last_used {
+                        details.push(format!("Последний запуск: {lu}"));
+                    }
+                    details.push(format!("Экранное время: {dur_human}"));
+                    if !rec.sessions.is_empty() {
+                        details.push(format!("Сессии за 24ч ({}):", rec.sessions.len()));
+                        for s in rec.sessions.iter().rev().take(25) {
+                            let end_short = if s.end.len() >= 19 && s.start.len() >= 10 && s.end[..10] == s.start[..10] {
+                                &s.end[11..19]
+                            } else {
+                                s.end.as_str()
+                            };
+                            details.push(format!(
+                                "• {} → {} ({})",
+                                s.start,
+                                end_short,
+                                parsers::format_duration_human(s.duration_secs)
+                            ));
+                        }
+                    }
+                    let short_name = pkg.rsplit('.').next().unwrap_or(pkg);
+                    EvidenceItem::new(
+                        format!("{short_name}|{pkg}"),
+                        format!("{dur_human}{sess_info}{last_info}"),
+                        details.join("\n"),
+                    )
+                    .with_timestamp(rec.last_used.as_deref())
+                })
+                .collect();
+
+            if !usage_items.is_empty() {
+                detectors.push(DetectorResult {
+                    id: "app_usage_analytics".into(),
+                    title: "Аналитика использования приложений".into(),
+                    status: FindingStatus::Clean,
+                    summary: format!(
+                        "{} активных приложений · Всего экран: {}",
+                        usage_items.len(),
+                        parsers::format_duration_human(total_screen_secs)
+                    ),
+                    evidence: usage_items,
+                    visibility_limitations: "Источник: DUMP OF SERVICE usagestats (Android).".into(),
+                });
+            }
+        }
+
         // Anti-fake dump integrity check (for ZIP/full bugreports)
         if parsed.total_lines > 5000 {
             let mut missing = Vec::new();

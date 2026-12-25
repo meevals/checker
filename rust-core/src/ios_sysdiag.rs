@@ -133,6 +133,18 @@ struct IosPassport {
     icloud_circle_gen: Option<String>,
     icloud_trusted_count: Option<usize>,
     icloud_peers: Vec<String>,
+    ios_app_usage: Vec<IosAppUsage>,
+}
+
+#[derive(Default, Clone)]
+struct IosAppUsage {
+    bundle_id: String,
+    name: String,
+    week_fg_secs: u64,
+    week_bg_secs: u64,
+    day_fg_secs: u64,
+    day_bg_secs: u64,
+    daily_entries: Vec<(usize, u64, u64)>, // (days_ago: 0=today..9, fg_secs, bg_secs)
 }
 
 #[derive(Default)]
@@ -373,6 +385,14 @@ where
             parse_otctl_status(&txt, &mut passport);
             continue;
         }
+        if norm.ends_with("BatteryUISysdiagnose.plist") && passport.ios_app_usage.is_empty() {
+            let mut raw = Vec::with_capacity(size.min(4 * 1024 * 1024) as usize);
+            let _ = (&mut entry).take(4 * 1024 * 1024).read_to_end(&mut raw);
+            let txt = String::from_utf8_lossy(&raw);
+            total_lines += txt.lines().count() as u64;
+            passport.ios_app_usage = parse_battery_ui_plist(&txt);
+            continue;
+        }
 
         // 2. Targeted high-signal forensic text files ONLY
         let source_kind = classify_ios_target(norm);
@@ -587,6 +607,72 @@ where
         evidence: timeline_evidence,
         visibility_limitations: "Источник: logs/MobileInstallation/mobile_installation.log.*".into(),
     });
+
+    // 4.2. iOS App Usage Analytics (from BatteryUISysdiagnose.plist)
+    if !passport.ios_app_usage.is_empty() {
+        let total_week_fg: u64 = passport.ios_app_usage.iter().map(|a| a.week_fg_secs).sum();
+        let usage_items: Vec<EvidenceItem> = passport
+            .ios_app_usage
+            .iter()
+            .take(80)
+            .map(|a| {
+                let week_fg = crate::parsers::format_duration_human(a.week_fg_secs);
+                let day_fg = crate::parsers::format_duration_human(a.day_fg_secs);
+                let summary_line = if a.day_fg_secs > 0 {
+                    format!("{week_fg} (10 дн.) · {day_fg} (24ч)")
+                } else {
+                    format!("{week_fg} (10 дн.)")
+                };
+                let mut details = vec![
+                    format!(
+                        "За 10 дней: экран {} · фон {}",
+                        week_fg,
+                        crate::parsers::format_duration_human(a.week_bg_secs)
+                    ),
+                    format!(
+                        "За 24 часа: экран {} · фон {}",
+                        day_fg,
+                        crate::parsers::format_duration_human(a.day_bg_secs)
+                    ),
+                ];
+                if !a.daily_entries.is_empty() {
+                    details.push(format!("Активность по дням ({}):", a.daily_entries.len()));
+                    for &(days_ago, fg, bg) in a.daily_entries.iter().take(10) {
+                        let day_label = match days_ago {
+                            0 => "День дампа (сегодня)".to_string(),
+                            1 => "Вчера (-1 дн.)".to_string(),
+                            n => format!("-{n} дн. до дампа"),
+                        };
+                        details.push(format!(
+                            "• {}: экран {} · фон {}",
+                            day_label,
+                            crate::parsers::format_duration_human(fg),
+                            crate::parsers::format_duration_human(bg)
+                        ));
+                    }
+                }
+                let display = if a.name.is_empty() { &a.bundle_id } else { &a.name };
+                EvidenceItem::new(
+                    format!("{display}|{}", a.bundle_id),
+                    summary_line,
+                    details.join("\n"),
+                )
+            })
+            .collect();
+
+        detectors.push(DetectorResult {
+            id: "app_usage_analytics".into(),
+            title: "Аналитика использования приложений".into(),
+            status: FindingStatus::Clean,
+            summary: format!(
+                "{} активных приложений · Экран за 10 дн.: {}",
+                usage_items.len(),
+                crate::parsers::format_duration_human(total_week_fg)
+            ),
+            evidence: usage_items,
+            visibility_limitations: "Источник: logs/BatteryUIPlist/BatteryUISysdiagnose.plist (iOS).".into(),
+        });
+    }
 
     // 4.5. Anti-tamper check: outer filename timestamp vs inner sysdiagnose folder timestamp (iMazing rename bypass)
     if let (Some(outer_ts), Some(inner_ts)) = (
@@ -1637,6 +1723,202 @@ fn parse_otctl_status(txt: &str, passport: &mut IosPassport) {
             }
         }
     }
+}
+
+fn xml_tag_value<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = line.find(&open)? + open.len();
+    let rest = &line[start..];
+    let end = rest.find(&close)?;
+    Some(rest[..end].trim())
+}
+
+fn parse_plist_num_secs(line: &str) -> Option<u64> {
+    let v = xml_tag_value(line, "real").or_else(|| xml_tag_value(line, "integer"))?;
+    v.parse::<f64>().ok().map(|f| f.max(0.0).round() as u64)
+}
+
+fn parse_battery_ui_plist(xml: &str) -> Vec<IosAppUsage> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        None,
+        Day,
+        Week,
+        WeekTap,
+    }
+
+    let mut map: HashMap<String, IosAppUsage> = HashMap::new();
+    let mut section = Section::None;
+    let mut week_tap_day_idx: usize = 0;
+    let mut in_app_array = false;
+    let mut dict_depth_in_app: i32 = 0;
+
+    let mut last_key: Option<&str> = None;
+    let mut cur_bundle = String::new();
+    let mut cur_name = String::new();
+    let mut cur_fg: u64 = 0;
+    let mut cur_bg: u64 = 0;
+
+    let mut flush_app = |sec: Section,
+                         day_idx: usize,
+                         bundle: &mut String,
+                         name: &mut String,
+                         fg: &mut u64,
+                         bg: &mut u64| {
+        if !bundle.is_empty() && (*fg > 0 || *bg >= 30) {
+            let low = bundle.to_ascii_lowercase();
+            let noisy = low == "poorcellcondition"
+                || low == "homescreen"
+                || low == "lockscreen"
+                || low == "siri"
+                || low == "recentlydeletedapp"
+                || low.starts_with("com.apple.springboard");
+            if !noisy {
+                let entry = map.entry(bundle.clone()).or_insert_with(|| IosAppUsage {
+                    bundle_id: bundle.clone(),
+                    name: name.clone(),
+                    ..Default::default()
+                });
+                if entry.name.is_empty() && !name.is_empty() {
+                    entry.name = name.clone();
+                }
+                match sec {
+                    Section::Day => {
+                        entry.day_fg_secs = entry.day_fg_secs.max(*fg);
+                        entry.day_bg_secs = entry.day_bg_secs.max(*bg);
+                    }
+                    Section::Week => {
+                        entry.week_fg_secs = entry.week_fg_secs.max(*fg);
+                        entry.week_bg_secs = entry.week_bg_secs.max(*bg);
+                    }
+                    Section::WeekTap => {
+                        if *fg > 0 {
+                            entry.daily_entries.push((day_idx, *fg, *bg));
+                        }
+                    }
+                    Section::None => {}
+                }
+            }
+        }
+        bundle.clear();
+        name.clear();
+        *fg = 0;
+        *bg = 0;
+    };
+
+    for raw_line in xml.lines() {
+        let t = raw_line.trim();
+        if let Some(k) = xml_tag_value(t, "key") {
+            match k {
+                "PLBatteryUIQueryRangeDayKey" => {
+                    section = Section::Day;
+                    in_app_array = false;
+                }
+                "PLBatteryUIQueryRangeWeekKey" => {
+                    section = Section::Week;
+                    in_app_array = false;
+                }
+                "PLBatteryUIQueryRangeWeekTapKey" => {
+                    section = Section::WeekTap;
+                    week_tap_day_idx = 0;
+                    in_app_array = false;
+                }
+                "PLBatteryUIQueryRangeDayTapKey" | "Graph" | "PLBatteryUISuggestionArrayKey" => {
+                    section = Section::None;
+                    in_app_array = false;
+                }
+                "PLBatteryUIAppArrayKey" if section != Section::None => {
+                    in_app_array = true;
+                    dict_depth_in_app = 0;
+                }
+                _ => {}
+            }
+            last_key = Some(k);
+            continue;
+        }
+
+        if !in_app_array {
+            continue;
+        }
+
+        if t == "</array>" && dict_depth_in_app == 0 {
+            in_app_array = false;
+            if section == Section::WeekTap {
+                week_tap_day_idx += 1;
+            }
+            continue;
+        }
+        if t == "<dict>" {
+            dict_depth_in_app += 1;
+            continue;
+        }
+        if t == "</dict>" {
+            dict_depth_in_app -= 1;
+            if dict_depth_in_app == 0 {
+                flush_app(
+                    section,
+                    week_tap_day_idx,
+                    &mut cur_bundle,
+                    &mut cur_name,
+                    &mut cur_fg,
+                    &mut cur_bg,
+                );
+            }
+            continue;
+        }
+
+        if dict_depth_in_app == 1 {
+            match last_key {
+                Some("PLBatteryUIAppBundleIDKey") => {
+                    if let Some(v) = xml_tag_value(t, "string") {
+                        cur_bundle = v.to_string();
+                    }
+                }
+                Some("PLBatteryUIAppNameKey") => {
+                    if let Some(v) = xml_tag_value(t, "string") {
+                        cur_name = v.replace("&amp;", "&").replace("&apos;", "'");
+                    }
+                }
+                Some("PLBatteryUIAppForegroundRuntimeKey") => {
+                    if let Some(secs) = parse_plist_num_secs(t) {
+                        cur_fg = secs;
+                    }
+                }
+                Some("PLBatteryUIAppBackgroundRuntimeKey") => {
+                    if let Some(secs) = parse_plist_num_secs(t) {
+                        cur_bg = secs;
+                    }
+                }
+                _ => {}
+            }
+            last_key = None;
+        }
+    }
+
+    // In PLBatteryUIQueryRangeWeekTapKey, Apple orders days oldest..newest (index 0..9 -> 9..0 days ago)
+    let total_days = week_tap_day_idx.max(1);
+    let mut list: Vec<IosAppUsage> = map
+        .into_values()
+        .filter(|a| a.week_fg_secs > 0 || a.day_fg_secs > 0)
+        .map(|mut a| {
+            // Convert 0..total_days-1 (oldest..newest) into days_ago (0=today..9) and sort newest first
+            for item in &mut a.daily_entries {
+                item.0 = total_days.saturating_sub(1).saturating_sub(item.0);
+            }
+            a.daily_entries.sort_by_key(|x| x.0);
+            if a.week_fg_secs == 0 {
+                a.week_fg_secs = a.day_fg_secs;
+            }
+            a
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.week_fg_secs
+            .cmp(&a.week_fg_secs)
+            .then_with(|| b.day_fg_secs.cmp(&a.day_fg_secs))
+    });
+    list
 }
 
 fn map_apple_model(id: &str) -> &'static str {
