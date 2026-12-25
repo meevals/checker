@@ -218,6 +218,7 @@ fun CheckerScreen(
                                     isSaved = state.isCurrentReportSaved,
                                     canJumpToSource = state.canJumpToSourceFile,
                                     onCopySummary = onCopySummary,
+                                    onCopyText = onCopyLine,
                                     onSaveClick = { showSaveDialog = true },
                                     onOpenExport = { showExportSheet = true },
                                     onDismissFinding = onDismissFinding,
@@ -950,6 +951,7 @@ private fun ExpressiveReportTab(
     isSaved: Boolean,
     canJumpToSource: Boolean,
     onCopySummary: () -> Unit,
+    onCopyText: (String) -> Unit,
     onSaveClick: () -> Unit,
     onOpenExport: () -> Unit,
     onDismissFinding: (String) -> Unit,
@@ -1158,7 +1160,7 @@ private fun ExpressiveReportTab(
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Копировать", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Вердикт", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 }
                 Button(
                     onClick = onSaveClick,
@@ -1201,11 +1203,13 @@ private fun ExpressiveReportTab(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 rows.forEachIndexed { idx, (k, v) ->
                     val isSerial = k == "Серийный номер"
+                    val copyableSerial = isSerial && !unknownSerial
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(groupItemShape(idx, rows.size))
                             .background(MonoPalette.SurfaceContainer)
+                            .let { m -> if (copyableSerial) m.clickable { onCopyText(v) } else m }
                             .padding(horizontal = 16.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1232,14 +1236,27 @@ private fun ExpressiveReportTab(
                                 )
                             }
                         } else {
-                            Text(
-                                text = v,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = if (isSerial || k == "Ядро" || k == "Модель / Билд") FontFamily.Monospace else FontFamily.Default,
-                                color = MonoPalette.TextPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = v,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = if (isSerial || k == "Ядро" || k == "Модель / Билд") FontFamily.Monospace else FontFamily.Default,
+                                    color = MonoPalette.TextPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (copyableSerial) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = "Копировать серийный номер",
+                                        tint = MonoPalette.TextMuted,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1410,20 +1427,43 @@ private fun ExpressiveReportTab(
                         modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 4.dp),
                     )
                     accountsRows.forEachIndexed { idx, (label, value) ->
+                        val copyPayload = remember(label, value) {
+                            when {
+                                label.contains("UDID", ignoreCase = true) -> value.trim()
+                                value.contains("altDSID:", ignoreCase = true) -> {
+                                    Regex("altDSID:\\s*([A-Za-z0-9-]+)").find(value)?.groupValues?.getOrNull(1) ?: value.trim()
+                                }
+                                else -> value.trim()
+                            }
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(groupItemShape(idx, accountsRows.size))
                                 .background(MonoPalette.SurfaceContainer)
+                                .clickable { onCopyText(copyPayload) }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MonoPalette.TextPrimary,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MonoPalette.TextPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Копировать",
+                                    tint = MonoPalette.TextMuted,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                             Text(
                                 text = value,
                                 style = MaterialTheme.typography.bodySmall,
@@ -2019,15 +2059,27 @@ private fun ExpressiveMiniDbTab(
     onExportMiniDb: () -> Unit,
 ) {
     var search by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf<FindingStatus?>(null) }
+    var platformFilter by remember { mutableStateOf<RulePlatform?>(null) }
     var showTxt by remember { mutableStateOf(false) }
 
-    val filtered = remember(savedChecks, search) {
+    val filtered = remember(savedChecks, search, statusFilter, platformFilter) {
         val q = search.trim().lowercase()
-        if (q.isEmpty()) savedChecks else savedChecks.filter { r ->
-            r.device.serial.lowercase().contains(q) ||
+        savedChecks.filter { r ->
+            val matchStatus = statusFilter == null || r.overallStatus == statusFilter
+            val isIos = ReportExporter.isIosDevice(r.device)
+            val matchPlatform = when (platformFilter) {
+                null -> true
+                RulePlatform.IOS -> isIos
+                RulePlatform.ANDROID -> !isIos
+            }
+            val matchQuery = q.isEmpty() ||
+                r.device.serial.lowercase().contains(q) ||
                 r.device.deviceName.lowercase().contains(q) ||
+                r.note.lowercase().contains(q) ||
                 r.fileName.lowercase().contains(q) ||
                 ReportExporter.toMiniDbLine(r).lowercase().contains(q)
+            matchStatus && matchPlatform && matchQuery
         }
     }
 
@@ -2036,7 +2088,7 @@ private fun ExpressiveMiniDbTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Search by Serial + .TXT toggle
+        // Search by Serial / Device / Note + .TXT toggle
         item(key = "db_search") {
             Row(
                 modifier = Modifier
@@ -2051,7 +2103,7 @@ private fun ExpressiveMiniDbTab(
                 Icon(Icons.Default.Search, contentDescription = null, tint = MonoPalette.TextMuted, modifier = Modifier.size(18.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (search.isEmpty()) {
-                        Text("Поиск по серийке или устройству…", style = MaterialTheme.typography.bodySmall, color = MonoPalette.TextMuted)
+                        Text("Поиск по серийке, устройству или заметке…", style = MaterialTheme.typography.bodySmall, color = MonoPalette.TextMuted)
                     }
                     BasicTextField(
                         value = search,
@@ -2075,6 +2127,63 @@ private fun ExpressiveMiniDbTab(
                         fontWeight = FontWeight.SemiBold,
                         color = MonoPalette.OnSecondaryContainer,
                     )
+                }
+            }
+        }
+
+        // Quick Status & Platform Filter Chips
+        if (!showTxt) {
+            item(key = "db_filters") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val statusChips = listOf(
+                        null to "Все (${savedChecks.size})",
+                        FindingStatus.DANGER to "DANGER",
+                        FindingStatus.WARNING to "WARNING",
+                        FindingStatus.CLEAN to "CLEAN",
+                    )
+                    statusChips.forEach { (st, label) ->
+                        val active = statusFilter == st
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (active) MonoPalette.Primary else MonoPalette.SurfaceContainer)
+                                .clickable { statusFilter = st }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) MonoPalette.OnPrimary else MonoPalette.TextSecondary,
+                            )
+                        }
+                    }
+                    val platChips = listOf(
+                        RulePlatform.IOS to "iOS",
+                        RulePlatform.ANDROID to "Android",
+                    )
+                    platChips.forEach { (pl, label) ->
+                        val active = platformFilter == pl
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (active) MonoPalette.SecondaryContainer else MonoPalette.SurfaceContainer)
+                                .clickable { platformFilter = if (active) null else pl }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) MonoPalette.OnSecondaryContainer else MonoPalette.TextSecondary,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2153,8 +2262,9 @@ private fun ExpressiveMiniDbTab(
                 val dateFmt = remember(rep.timestampMs) {
                     SimpleDateFormat("dd.MM.yy HH:mm", Locale.getDefault()).format(Date(rep.timestampMs))
                 }
-                val findingsPreview = remember(rep.id) {
-                    ReportExporter.toMiniDbLine(rep).substringAfterLast(" | ")
+                val findingsPreview = remember(rep.id, rep.note) {
+                    val parts = ReportExporter.toMiniDbLine(rep).split(" | ")
+                    parts.getOrNull(4).orEmpty().ifBlank { "Чисто" }
                 }
                 Column(
                     modifier = Modifier
@@ -2195,6 +2305,24 @@ private fun ExpressiveMiniDbTab(
                             modifier = Modifier.size(28.dp),
                         ) {
                             Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MonoPalette.TextMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+
+                    if (rep.note.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MonoPalette.SecondaryContainer)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = rep.note.trim(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MonoPalette.OnSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
 

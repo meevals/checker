@@ -293,28 +293,40 @@ object ReportExporter {
     }
 
     /**
-     * Compact 1-tap summary for pasting into chat (no nickname, no bloat).
+     * Compact 1-tap verdict block for pasting into chat (no nickname, no bloat).
      */
     fun toChatSummary(report: AnalysisReport): String = buildString {
         val findings = collectFindings(report)
         val dumpTime = extractDumpTime(report)
-        appendLine("Устройство: ${report.device.deviceName} (${formatOs(report.device)})")
-        appendLine("Серийка: ${displaySerial(report.device.serial)}")
+        val resetRow = collectAccountsSummary(report)
+            .firstOrNull { (k, _) -> k.contains("Сброс", ignoreCase = true) || k.contains("Первый", ignoreCase = true) }
+            ?.second
+            .orEmpty()
+        appendLine("Устройство: ${report.device.deviceName}")
+        appendLine("${osFieldLabel(report.device)}: ${formatOs(report.device)}")
+        appendLine("Серийный: ${displaySerial(report.device.serial)}")
         if (dumpTime.isNotBlank()) appendLine("Дамп: $dumpTime")
-        if (findings.isEmpty()) {
-            append("Результат: Находок не обнаружено")
-        } else {
-            appendLine("Найдено (${findings.size}):")
-            findings.take(15).forEachIndexed { idx, f ->
-                val ts = if (f.timestamp.isNotBlank()) " · ${f.timestamp}" else ""
-                appendLine("${idx + 1}. ${f.title}$ts")
-            }
+        if (resetRow.isNotBlank()) appendLine("Сброс: $resetRow")
+        if (report.note.isNotBlank()) appendLine("Заметка: ${report.note.trim()}")
+        val verdictTag = when {
+            findings.isEmpty() -> "CLEAN"
+            report.overallStatus == FindingStatus.DANGER -> "DANGER (${findings.size})"
+            report.overallStatus == FindingStatus.WARNING -> "WARNING (${findings.size})"
+            else -> "${report.overallStatus.name} (${findings.size})"
+        }
+        appendLine("Вердикт: $verdictTag")
+        if (findings.isNotEmpty()) {
+            val uniqueNames = findings
+                .map { it.title.removePrefix("Rule: ").trim() }
+                .distinct()
+                .take(15)
+            append("Найдено: ${uniqueNames.joinToString(", ")}")
         }
     }.trimEnd()
 
     /**
      * Compact single-line entry for `checks_db.txt`:
-     * `Дата | Серийка | Устройство (ОС) | Статус | Найдено`
+     * `Дата | Серийка | Устройство (ОС) | Статус | Найдено [| Заметка]`
      */
     fun toMiniDbLine(report: AnalysisReport): String {
         val findings = collectFindings(report)
@@ -335,7 +347,12 @@ object ReportExporter {
                 f.title.removePrefix("Rule: ").replace("|", "/").take(42)
             }
         }
-        return "$dateStr | $serial | $dev | $status | $summary"
+        val notePart = report.note.trim().replace("|", "/").replace("\n", " ")
+        return if (notePart.isNotEmpty()) {
+            "$dateStr | $serial | $dev | $status | $summary | Заметка: $notePart"
+        } else {
+            "$dateStr | $serial | $dev | $status | $summary"
+        }
     }
 
     fun extractDumpTime(report: AnalysisReport): String {

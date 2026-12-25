@@ -89,7 +89,7 @@ class SavedChecksStore(context: Context) {
     private fun syncMiniDbTxt(reports: List<AnalysisReport>) {
         val content = buildString {
             appendLine("# Мини-БД проверок (checks_db.txt)")
-            appendLine("# Дата | Серийка | Устройство (ОС) | Статус | Найдено")
+            appendLine("# Дата | Серийка | Устройство (ОС) | Статус | Найдено | Заметка")
             reports.forEach { rep ->
                 appendLine(ReportExporter.toMiniDbLine(rep))
             }
