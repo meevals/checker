@@ -674,6 +674,115 @@ where
         });
     }
 
+    // 4.3. iOS Device Authenticity / Anti-Burner ("не тот девайс / пустышка") check
+    {
+        let mut risk_score: u32 = 0;
+        let mut signals: Vec<EvidenceItem> = Vec::new();
+        let mut summary_parts: Vec<String> = Vec::new();
+
+        // Check for other active devices on the same Apple ID
+        let self_sn = passport.serial.as_deref().unwrap_or("");
+        let other_active_peers: Vec<&String> = passport
+            .icloud_peers
+            .iter()
+            .filter(|p| {
+                let is_active = p.contains("[Активно]") || p.contains("[Octagon Peer]");
+                let is_self = !self_sn.is_empty() && p.contains(self_sn);
+                is_active && !is_self
+            })
+            .collect();
+        if !other_active_peers.is_empty() {
+            risk_score += 40;
+            signals.push(EvidenceItem::new(
+                format!("Другие активные устройства на Apple ID ({})", other_active_peers.len()),
+                other_active_peers
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                "На этом же Apple ID активно другое устройство — проверь, не принесли ли запасной аппарат вместо основного.",
+            ));
+        } else if let Some(cnt) = passport.icloud_trusted_count {
+            if cnt > 1 {
+                risk_score += 25;
+                signals.push(EvidenceItem::new(
+                    format!("Несколько доверенных устройств на Apple ID ({cnt})"),
+                    format!("machineIDsAllowed = {cnt} в otctl_status.txt"),
+                    "К этому Apple ID привязано больше одного доверенного устройства.",
+                ));
+            }
+        }
+
+        // Check age since factory reset
+        if let (Some(ref reset_ts), Some(ref dump_ts)) = (
+            passport.factory_reset_ts.as_ref().or(passport.earliest_lockdown_ts.as_ref()),
+            &passport.dump_timestamp,
+        ) {
+            if let Some(age_days) = crate::parsers::days_between_dates(reset_ts, dump_ts) {
+                summary_parts.push(format!("возраст: {age_days} дн."));
+                if age_days <= 7 {
+                    risk_score += 35;
+                    signals.push(EvidenceItem::new(
+                        "Свежий сброс / активация iOS",
+                        format!("Первый запуск {reset_ts} ({age_days} дн. до дампа)"),
+                        "Устройство было сброшено до заводских менее 7 дней назад.",
+                    ));
+                }
+            }
+        }
+
+        // Check 10-day screen activity from BatteryUISysdiagnose
+        if !passport.ios_app_usage.is_empty() {
+            let app_cnt = passport.ios_app_usage.len();
+            let total_week_fg: u64 = passport.ios_app_usage.iter().map(|a| a.week_fg_secs).sum();
+            summary_parts.push(format!("приложений: {app_cnt}"));
+            summary_parts.push(format!(
+                "экран 10д: {}",
+                crate::parsers::format_duration_human(total_week_fg)
+            ));
+            if app_cnt <= 8 || total_week_fg < 10_800 {
+                risk_score += 30;
+                signals.push(EvidenceItem::new(
+                    "Очень низкая активность за 10 дней",
+                    format!(
+                        "Активных приложений: {app_cnt} · Экранное время за 10 дн.: {}",
+                        crate::parsers::format_duration_human(total_week_fg)
+                    ),
+                    "На основном iPhone/iPad обычно десятки приложений и много часов экранного времени за 10 дней.",
+                ));
+            }
+        }
+
+        let status = if risk_score >= 50 {
+            FindingStatus::Warning
+        } else {
+            FindingStatus::Clean
+        };
+        let summary = if risk_score >= 50 {
+            format!(
+                "Подозрение на подставной / запасной девайс (риск {risk_score}/100 · {})",
+                summary_parts.join(" · ")
+            )
+        } else {
+            format!(
+                "Устройство выглядит основным ({})",
+                if summary_parts.is_empty() {
+                    "признаков пустышки не выявлено".to_string()
+                } else {
+                    summary_parts.join(" · ")
+                }
+            )
+        };
+        detectors.push(DetectorResult {
+            id: "device_authenticity".into(),
+            title: "Подлинность устройства (анти-пустышка)".into(),
+            status,
+            summary,
+            evidence: signals,
+            visibility_limitations: "Оценка по вторым устройствам Apple ID, дате сброса и 10-дневной активности BatteryUISysdiagnose.".into(),
+        });
+    }
+
     // 4.5. Anti-tamper check: outer filename timestamp vs inner sysdiagnose folder timestamp (iMazing rename bypass)
     if let (Some(outer_ts), Some(inner_ts)) = (
         passport.outer_dump_timestamp.as_deref(),

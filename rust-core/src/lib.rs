@@ -447,6 +447,122 @@ where
             }
         }
 
+        // Device authenticity / anti-burner ("не тот девайс / пустышка") check for full Android dumps
+        if parsed.total_lines > 5000 && !parsed.package_meta.is_empty() {
+            let mut risk_score: u32 = 0;
+            let mut signals: Vec<EvidenceItem> = Vec::new();
+            let mut summary_parts: Vec<String> = Vec::new();
+
+            let user_app_count = parsed
+                .package_meta
+                .values()
+                .filter(|m| m.is_data_app)
+                .count();
+            summary_parts.push(format!("сторонних APK: {user_app_count}"));
+            if user_app_count <= 12 {
+                risk_score += 25;
+                signals.push(EvidenceItem::new(
+                    "Мало пользовательских приложений",
+                    format!("Установлено всего {user_app_count} сторонних приложений (/data/app/)"),
+                    "На основном телефоне обычно 35–150 приложений; малое количество — признак запасного/подставного девайса.",
+                ));
+            }
+
+            if let (Some(ref first_ts), Some(ref dump_ts)) = (earliest_setup, &parsed.dump_timestamp) {
+                if let Some(age_days) = parsers::days_between_dates(first_ts, dump_ts) {
+                    summary_parts.push(format!("возраст: {age_days} дн."));
+                    if age_days <= 7 {
+                        risk_score += 35;
+                        signals.push(EvidenceItem::new(
+                            "Свежий сброс / настройка устройства",
+                            format!("Первый запуск {first_ts} ({age_days} дн. до дампа)"),
+                            "Устройство настроено или сброшено до заводских менее 7 дней назад.",
+                        ));
+                    }
+                }
+            }
+
+            if let Some(bc) = parsed.boot_count {
+                if bc <= 5 {
+                    risk_score += 20;
+                    signals.push(EvidenceItem::new(
+                        "Низкий счётчик перезагрузок (boot_count)",
+                        format!("boot_count = {bc}"),
+                        "Устройство почти не перезагружалось с момента сброса — признак свежесброшенного или запасного аппарата.",
+                    ));
+                }
+            }
+
+            let active_usage_apps = parsed
+                .app_usage
+                .values()
+                .filter(|r| r.total_secs > 0 || !r.sessions.is_empty())
+                .count();
+            let total_screen_secs: u64 = parsed.app_usage.values().map(|r| r.total_secs).sum();
+            if !parsed.app_usage.is_empty() {
+                summary_parts.push(format!(
+                    "экран: {}",
+                    parsers::format_duration_human(total_screen_secs)
+                ));
+                if active_usage_apps <= 5 || total_screen_secs < 7200 {
+                    risk_score += 25;
+                    signals.push(EvidenceItem::new(
+                        "Очень низкая экранная активность",
+                        format!(
+                            "Активных приложений: {active_usage_apps} · Экранное время: {}",
+                            parsers::format_duration_human(total_screen_secs)
+                        ),
+                        "Минимальная история использования в usagestats — возможно, телефон лежит на полке как второй девайс.",
+                    ));
+                }
+            }
+
+            let has_messenger = parsed.installed_packages.iter().any(|p| {
+                let l = p.to_ascii_lowercase();
+                l.contains("telegram")
+                    || l.contains("whatsapp")
+                    || l.contains("viber")
+                    || l.contains("discord")
+                    || l.contains("instagram")
+                    || l.contains("vkontakte")
+                    || l.contains("musically")
+                    || l.contains("tiktok")
+            });
+            if !has_messenger {
+                risk_score += 15;
+                signals.push(EvidenceItem::new(
+                    "Нет основных мессенджеров / соцсетей",
+                    "Не найдены Telegram, WhatsApp, Discord, Instagram, TikTok",
+                    "Отсутствие базовых повседневных приложений характерно для «пустышки» или второго девайса.",
+                ));
+            }
+
+            let status = if risk_score >= 50 {
+                FindingStatus::Warning
+            } else {
+                FindingStatus::Clean
+            };
+            let summary = if risk_score >= 50 {
+                format!(
+                    "Подозрение на подставной / запасной девайс (риск {risk_score}/100 · {})",
+                    summary_parts.join(" · ")
+                )
+            } else {
+                format!(
+                    "Устройство выглядит основным ({})",
+                    summary_parts.join(" · ")
+                )
+            };
+            detectors.push(DetectorResult {
+                id: "device_authenticity".into(),
+                title: "Подлинность устройства (анти-пустышка)".into(),
+                status,
+                summary,
+                evidence: signals,
+                visibility_limitations: "Оценка по возрасту сброса, числу сторонних APK, boot_count, usagestats и наличию мессенджеров.".into(),
+            });
+        }
+
         // Anti-fake dump integrity check (for ZIP/full bugreports)
         if parsed.total_lines > 5000 {
             let mut missing = Vec::new();

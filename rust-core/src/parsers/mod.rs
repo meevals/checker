@@ -513,3 +513,33 @@ pub fn format_duration_human(secs: u64) -> String {
         format!("{secs}с")
     }
 }
+
+/// Parses `"YYYY-MM-DD..."` or `"DD.MM.YYYY..."` into approximate days since year 0.
+fn parse_date_to_days(s: &str) -> Option<i64> {
+    let t = s.trim();
+    let b = t.as_bytes();
+    if b.len() >= 10 && b[4] == b'-' && b[7] == b'-' {
+        let y: i64 = t[0..4].parse().ok()?;
+        let m: i64 = t[5..7].parse().ok()?;
+        let d: i64 = t[8..10].parse().ok()?;
+        return Some(y * 365 + y / 4 + (m - 1) * 30 + d);
+    }
+    if b.len() >= 10 && b[2] == b'.' && b[5] == b'.' {
+        let d: i64 = t[0..2].parse().ok()?;
+        let m: i64 = t[3..5].parse().ok()?;
+        let y: i64 = t[6..10].parse().ok()?;
+        return Some(y * 365 + y / 4 + (m - 1) * 30 + d);
+    }
+    None
+}
+
+/// Returns non-negative days elapsed from `earlier` to `later`.
+pub fn days_between_dates(earlier: &str, later: &str) -> Option<u64> {
+    let d0 = parse_date_to_days(earlier)?;
+    let d1 = parse_date_to_days(later)?;
+    if d1 >= d0 {
+        Some((d1 - d0) as u64)
+    } else {
+        None
+    }
+}
