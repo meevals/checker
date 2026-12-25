@@ -1426,7 +1426,7 @@ fn parse_security_sysdiagnose(txt: &str, passport: &mut IosPassport) {
                 }
             }
             if let Some(o) = os {
-                parts.push(format!("iOS build {o}"));
+                parts.push(format_ios_build(o, passport.os_build.as_deref(), passport.os_version.as_deref()));
             }
             if let Some(sn) = serial {
                 parts.push(format!("SN: {sn}"));
@@ -1437,6 +1437,63 @@ fn parse_security_sysdiagnose(txt: &str, passport: &mut IosPassport) {
             }
         }
     }
+}
+
+fn format_ios_build(build: &str, self_build: Option<&str>, self_ver: Option<&str>) -> String {
+    let b = build.trim();
+    if let (Some(sb), Some(sv)) = (self_build, self_ver) {
+        if sb.eq_ignore_ascii_case(b) {
+            return format!("iOS {sv} ({b})");
+        }
+    }
+    let exact = match b {
+        "19D50" => Some("15.3"),
+        "19E241" => Some("15.4"),
+        "19E258" => Some("15.4.1"),
+        "19F77" => Some("15.5"),
+        "19G71" => Some("15.6"),
+        "19G82" => Some("15.6.1"),
+        "20A362" => Some("16.0"),
+        "20A380" => Some("16.0.2"),
+        "20A392" => Some("16.0.3"),
+        "20B82" => Some("16.1"),
+        "20B101" => Some("16.1.1"),
+        "20B110" => Some("16.1.2"),
+        "20C65" => Some("16.2"),
+        "20D47" => Some("16.3"),
+        "20D67" => Some("16.3.1"),
+        "20E247" => Some("16.4"),
+        "20E252" => Some("16.4.1"),
+        "20F66" => Some("16.5"),
+        "20F75" => Some("16.5.1"),
+        "20G75" => Some("16.6"),
+        "20G81" => Some("16.6.1"),
+        "21A329" => Some("17.0"),
+        _ => None,
+    };
+    if let Some(v) = exact {
+        return format!("iOS {v} ({b})");
+    }
+    let bytes = b.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_digit() && bytes[1].is_ascii_digit() && bytes[2].is_ascii_alphabetic() {
+        let major_num: u8 = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
+        let ios_major = match major_num {
+            17 => Some(13),
+            18 => Some(14),
+            19 => Some(15),
+            20 => Some(16),
+            21 => Some(17),
+            22 => Some(18),
+            23 => Some(26),
+            _ => None,
+        };
+        let minor_ch = bytes[2].to_ascii_uppercase();
+        if let (Some(maj), b'A'..=b'H') = (ios_major, minor_ch) {
+            let minor = minor_ch - b'A';
+            return format!("iOS {maj}.{minor} ({b})");
+        }
+    }
+    format!("iOS ({b})")
 }
 
 fn extract_json_str_val<'a>(line: &'a str, key: &str) -> Option<&'a str> {
